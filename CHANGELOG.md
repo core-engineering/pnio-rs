@@ -54,6 +54,9 @@ wire facts are provisional (dissector-sourced) in `docs/pdev-golden-frames.md`.
   other's octet. No effect with a controller that sends 1 for both, which is every one seen
   so far, and neither field is checked.
 
+### Removed
+- `pnio::version()`, a smoke test left over from the scaffold (the crate version is in Cargo metadata).
+
 ## [0.1.1] — 2026-11-29
 
 ### Added
