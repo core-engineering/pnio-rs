@@ -581,8 +581,12 @@ for Plan 7bis, not the raw percentage.
 
 - Match IRQ vector names loosely (a prefix, not one hard-coded legacy name) and warn loudly when
   a match finds nothing — a silent no-op tuning step is worse than a script that fails outright.
-- A lateness measurement grid must anchor on the thread's first real wake, after setup — not on
-  the timer's arm time — or it reports zero lateness for the whole run.
+- A lateness measurement grid must not anchor on a timer armed before the thread's setup, or it
+  reports zero lateness for the whole run. (The grid of `2ce31e2` anchored on the first real wake
+  instead; since 2026-11-27 the timer is armed after setup and the grid anchors on that arming
+  instant, because the first wake's own lateness was hidden in every later sample. The
+  `tick_lateness` figures of §6e to §6i predate that change and understate by the lateness of
+  their run's first wake.)
 - `cyclictest`'s own max under load (173 µs) tracks `rt_bringup`'s p99.99 lateness under the same
   load (147-203 µs) — both point at the same L2-sibling cache effect, not at anything
   crate-specific.

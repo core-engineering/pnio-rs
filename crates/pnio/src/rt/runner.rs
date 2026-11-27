@@ -264,49 +264,53 @@ enum Pending {
     Validity(Validity),
 }
 
-/// Ideal tick grid anchored on the first wake-up: lateness = now − (start + period × n).
+/// Ideal tick grid anchored on the instant the cycle timer was armed: the timer's
+/// n-th expiration is due at `armed_at + period × n`, and lateness = now − that.
+///
+/// Anchoring on the arming instant, not on the first wake-up, keeps the lateness of
+/// the first wake out of every later measurement (a first wake 30 us late would
+/// otherwise hide up to 30 us on all the following ones).
 ///
 /// Pure: it owns no clock of its own and does not call `Instant::now()` — the caller
-/// hands it `now` from each timer read.
+/// hands it `armed_at`, then `now` from each timer read.
 struct TickGrid {
     period: Duration,
-    start: Option<Instant>,
+    armed_at: Instant,
+    /// Timer expirations since arming: the index of the deadline the last read is
+    /// measured against.
+    expirations: u64,
+    /// Cycles counted for the engine; see [`TickGrid::on_read`] for the first read.
     ticks: u64,
 }
 
 impl TickGrid {
-    fn new(period: Duration) -> Self {
+    fn new(period: Duration, armed_at: Instant) -> Self {
         Self {
             period,
-            start: None,
+            armed_at,
+            expirations: 0,
             ticks: 0,
         }
     }
 
     /// Account for one timer read of `expirations` ticks at `now`; returns the
-    /// lateness of this wake against the ideal grid, in nanoseconds. The first read
-    /// anchors the grid (lateness 0) and does not count its extra expirations —
-    /// they are the setup time between arming the timer and the first read, not
-    /// missed cycles on the wire.
+    /// lateness of this wake against the deadline of the last expiration it reports,
+    /// in nanoseconds. The first read counts as one tick whatever it reports: its
+    /// extra expirations are the time the thread took to enter its loop after
+    /// arming, not missed cycles on the wire.
     fn on_read(&mut self, now: Instant, expirations: u64) -> u64 {
-        match self.start {
-            None => {
-                self.start = Some(now);
-                self.ticks = 1;
-                0
-            }
-            Some(start) => {
-                self.ticks = self.ticks.saturating_add(expirations);
-                let offset = Duration::from_nanos(
-                    (self.period.as_nanos() as u64).saturating_mul(self.ticks.saturating_sub(1)),
-                );
-                match start.checked_add(offset) {
-                    Some(expected) => now.saturating_duration_since(expected).as_nanos() as u64,
-                    // Only reachable after ~584 years of continuous uptime at 1 ms
-                    // resolution; not worth panicking the RT thread over.
-                    None => 0,
-                }
-            }
+        let first = self.ticks == 0;
+        self.expirations = self.expirations.saturating_add(expirations);
+        self.ticks = self
+            .ticks
+            .saturating_add(if first { 1 } else { expirations });
+        let offset =
+            Duration::from_nanos((self.period.as_nanos() as u64).saturating_mul(self.expirations));
+        match self.armed_at.checked_add(offset) {
+            Some(deadline) => now.saturating_duration_since(deadline).as_nanos() as u64,
+            // Only reachable after ~584 years of continuous uptime at 1 ms
+            // resolution; not worth panicking the RT thread over.
+            None => 0,
         }
     }
 
@@ -378,7 +382,6 @@ fn run_loop<T: EthTransport>(cfg: RtConfig, transport: T, timer: OwnedFd, shared
     };
     let mut ready = [false; 3];
 
-    let mut grid = TickGrid::new(period);
     let mut pending: Option<Pending> = None;
     // Consecutive iterations with neither a tick nor a frame processed; see
     // [`MAX_NO_PROGRESS_ITERATIONS`].
@@ -390,10 +393,14 @@ fn run_loop<T: EthTransport>(cfg: RtConfig, transport: T, timer: OwnedFd, shared
     // expirations that are really just this setup's own duration, which
     // `RtEngine::on_tick` would otherwise count as missed ticks that never
     // happened on the wire (see `TickGrid` and `new_timerfd`/`arm_timerfd`).
+    // The clock is read just before the arming call: the grid's deadlines are then at
+    // most that call's own duration early, which can only overstate lateness.
+    let armed_at = Instant::now();
     if let Err(e) = arm_timerfd(timer.as_raw_fd(), period) {
         shared.push_event(RtEvent::SocketError(format!("timerfd arm: {e}")));
         return;
     }
+    let mut grid = TickGrid::new(period, armed_at);
 
     while !shared.stop.load(Ordering::Acquire) {
         if let Err(e) = poll_readable_into(&fds[..nfds], &mut ready[..nfds], None) {
@@ -421,9 +428,9 @@ fn run_loop<T: EthTransport>(cfg: RtConfig, transport: T, timer: OwnedFd, shared
                     ticked = true;
                     progressed = true;
                     let now = Instant::now();
-                    // The very first genuine tick anchors `TickGrid`, so the engine
+                    // `TickGrid` counts the first read as one tick, so the engine
                     // must not see its raw `expirations` either: any extra count
-                    // there is the same setup time the grid itself discards, not
+                    // there is the time taken to enter this loop after arming, not
                     // missed cycles on the wire.
                     let is_first_read = grid.ticks() == 0;
                     let lateness = grid.on_read(now, expirations);
@@ -778,37 +785,61 @@ mod tests {
     }
 
     #[test]
-    fn tick_grid_anchors_on_first_read_and_does_not_count_its_setup_expirations() {
+    fn tick_grid_measures_lateness_from_the_arming_instant() {
         let period = Duration::from_millis(1);
-        let mut grid = TickGrid::new(period);
-        let t0 = Instant::now();
+        let armed = Instant::now();
+        let mut grid = TickGrid::new(period, armed);
 
-        // The first read anchors the grid: lateness is always 0, and only 1 tick
-        // is counted no matter how many expirations the timerfd reports (those
-        // extra ones are the RT thread's own setup time, not missed cycles).
-        assert_eq!(grid.on_read(t0, 3), 0);
+        // The first wake is 30 us late: it is reported, not taken as the origin.
+        assert_eq!(
+            grid.on_read(armed + period + Duration::from_micros(30), 1),
+            30_000
+        );
         assert_eq!(grid.ticks(), 1);
 
-        // Exactly one period later, on time: still 0.
-        assert_eq!(grid.on_read(t0 + period, 1), 0);
+        // The second wake is 5 us late. Measured against the first wake it would
+        // look 25 us early and read 0.
+        assert_eq!(
+            grid.on_read(armed + 2 * period + Duration::from_micros(5), 1),
+            5_000
+        );
         assert_eq!(grid.ticks(), 2);
 
-        // One period after that tick's own ideal instant, plus 250 us of jitter.
-        let late = t0 + 2 * period + Duration::from_micros(250);
-        assert_eq!(grid.on_read(late, 1), 250_000);
-        assert_eq!(grid.ticks(), 3);
+        // Two expirations in one read (one missed tick), 10 us after the fourth
+        // deadline.
+        assert_eq!(
+            grid.on_read(armed + 4 * period + Duration::from_micros(10), 2),
+            10_000
+        );
+        assert_eq!(grid.ticks(), 4);
 
-        // Two periods after *this* tick's ideal instant (t0 + 2*period), plus
-        // 10 us, and reporting 2 expirations (one missed tick in between).
-        let later = t0 + 4 * period + Duration::from_micros(10);
-        assert_eq!(grid.on_read(later, 2), 10_000);
+        // A wake before its deadline (clock jitter): clamped to 0, never a panic or
+        // an underflow.
+        assert_eq!(grid.on_read(armed + 5 * period - period / 2, 1), 0);
         assert_eq!(grid.ticks(), 5);
+    }
 
-        // A wake earlier than the ideal grid (clock jitter): clamped to 0, never
-        // a panic or an underflow.
-        let early = t0 + 5 * period - Duration::from_millis(1);
-        assert_eq!(grid.on_read(early, 1), 0);
-        assert_eq!(grid.ticks(), 6);
+    #[test]
+    fn tick_grid_does_not_count_the_setup_expirations_of_the_first_read() {
+        let period = Duration::from_millis(1);
+        let armed = Instant::now();
+        let mut grid = TickGrid::new(period, armed);
+
+        // The first read reports 3 expirations: the thread was not in its loop yet,
+        // so only 1 tick is counted. Its lateness is still measured against the
+        // deadline of the last expiration it reports (the third).
+        assert_eq!(
+            grid.on_read(armed + 3 * period + Duration::from_micros(40), 3),
+            40_000
+        );
+        assert_eq!(grid.ticks(), 1);
+
+        // The next deadline is the fourth one after arming.
+        assert_eq!(
+            grid.on_read(armed + 4 * period + Duration::from_micros(7), 1),
+            7_000
+        );
+        assert_eq!(grid.ticks(), 2);
     }
 
     #[test]
