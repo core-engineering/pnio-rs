@@ -63,6 +63,35 @@ Captures in `~/bench/captures/plan8-20261030/` (`tcpdump -w` writes classic pcap
 
 Still open: `im-write` (no I&M load function found in TIA, and `connect` shows no I&M Write at AR setup), topology with the `Mismatch::Chassis` check, `cpu-lldp`, switchover.
 
+## Remaining TIA session (one download)
+
+Everything still open needs TIA or a hand on the bench. This list replaces what is left of Task 2 Steps 1-2 and of Task 15: it is ordered so that the R/H stops once. Name, IP, Flash LED and Reset (Task 15 checks 4, 5, 7) were validated on 2026-10-30 and are not repeated; modes 2 and 4 of `5/6` cannot be tested with TIA.
+
+**Before the session, without TIA**
+
+1. Build the branch head and put it on the edge: `cargo build --release --target x86_64-unknown-linux-musl --example typed_bringup`, `scp` to `~/bench/typed_bringup-plan8f`, then `sudo setcap cap_net_raw,cap_net_admin,cap_sys_nice,cap_ipc_lock+ep` on it. The head holds the block-length checks and the new lateness grid, which no bench run has seen yet.
+2. On the edge: `lldpd` off `eno2`, and if the VLANs are merged for TIA, `arp_ignore=1` and `arp_announce=2` on `eno1` and `eno2` (not persistent).
+3. Agree the R/H stop with the safety-kinematics bench.
+4. `mkdir ~/bench/captures/plan8-<date>`; every capture below is `sudo tcpdump -i eno2 -s 0 -w <name>.pcap`, no filter, stopped with Ctrl+C.
+
+**Session, in this order**
+
+| # | Capture | Action | What it settles |
+|---|---|---|---|
+| 1 | `connect-topo` | Start the capture, then the device. In TIA: topology view P0.1 ↔ CPU1 X1, P0.2 ↔ CPU2 X1, P0.3 ↔ `pnio-dev` port 1; device IP `172.16.2.10`; I&M1 plant designation and location filled in. Compile. In the Load preview, look for an I&M line and note what it offers. Download, wait for RUN-Redundant and AR `Data` | Golden `pdev/connect_write_check` (Write of `0x802B`, `0x802F`, `0x8071`); H1 (any `0xAFF1` Write); false `Mismatch::Chassis` against the XC-208's MAC chassis (CPU buffer and device log) |
+| 2 | `reads-ports` | TIA online on the device, *Diagnostics → PROFINET interface → Ports* open, 60 s. Topology view online | Goldens `pdev/read_802a_req`, `read_8080_req`; our responses decode with no "unknown" remainder; topology green |
+| 3 | `im-write` | Only if step 1 wrote no I&M: change an I&M1 field and look for a way to write it online; note where TIA offers it, or that it does not | H1, last attempt |
+| 4 | `wrong-port` | P0.4 into VLAN 100 (`U`, PVID 100). Move `eno2` from P0.3 to P0.4, wait 30 s, read the CPU buffer. Back to P0.3, wait 30 s | Task 15 check 6: remote mismatch raised within about 25 s, gone after the return |
+| 5 | `mismatch-10min` | `eno2` on P0.4 again, 10 min at the update time in use | Task 15 check 9: `PASS`, zero missed ticks, and the first `tick_lateness` figures of the new grid |
+| 6 | `cpu-lldp` | Last, the AR is lost: `eno2` on a free X1 port of a CPU for 35 s, then back on P0.3 | Golden `lldp/cpu_x1`: Port ID form and TLV order of a named PROFINET neighbour |
+| 7 | (none) | P0.4 out of VLAN 100, VLANs restored if they were merged, *Write Startup Config* on the XC-208, AR back in `Data` | Bench left as found |
+
+Switchover (Task 15 check 10) stays its own campaign: 5 STOP/RUN each way with `tcpdump` running, for the gap from frame timestamps.
+
+**After the session**
+
+`scp` the directory to `captures/`, extract with `bench/pcap_frame.py`, add the `_golden` twins of the CheckPeers and LLDP tests (Task 2 Step 5), write `tests/pdev_replay.rs` (Task 14), then §6j (Task 15 Step 3) and the release (Task 16 Steps 4-5).
+
 ## Deviations from spec (ruled 2026-10-10)
 
 The spec (`docs/design/2026-10-10-pnio-pdev-lldp-dcp-design.md`) is the authority except on these points, where the plan's form was ruled in:

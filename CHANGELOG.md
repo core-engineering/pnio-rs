@@ -64,6 +64,12 @@ wire facts are provisional (dissector-sourced) in `docs/pdev-golden-frames.md`.
   SubmoduleDataLength, LengthIOPS, LengthIOCS: `length_iops` and `length_iocs` held each
   other's octet. No effect with a controller that sends 1 for both, which is every one seen
   so far, and neither field is checked.
+- `cm`: a block whose `BlockLength` is below 2 is rejected, and so is an ARBlockReq, IOCRBlockReq,
+  ExpectedSubmoduleBlockReq or AlarmCRBlockReq whose `BlockLength` is larger than its fields need.
+  Both were accepted before.
+- `rt`: `tick_lateness` is measured from the instant the cycle timer is armed, not from the first
+  wake-up. The lateness of the first wake was subtracted from every later sample, so earlier
+  figures understate the real lateness by that amount.
 
 ### Removed
 - `pnio::version()`, a smoke test left over from the scaffold (the crate version is in Cargo metadata).
