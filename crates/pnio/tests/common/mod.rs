@@ -153,7 +153,11 @@ pub fn synthetic_connect_req(model: &pnio::cm::DeviceModel) -> Vec<u8> {
             u16(&mut b, 0); // sequence
             u32(&mut b, 0xffff_ffff); // frame send offset
             u16(&mut b, 3); // watchdog factor
-            u16(&mut b, 3); // data hold factor
+                            // Data hold factor: the bench CPU sends 3 (3 ms here). 300 keeps this
+                            // device's consumer watchdog out of the tests that feed frames from a
+                            // thread: on a loaded host that thread can sleep past 3 ms, and the AR
+                            // would drop in the middle of the assertions.
+            u16(&mut b, 300);
             u16(&mut b, 0xc000); // tag header
             b.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // multicast MAC
             u16(&mut b, 1); // number of APIs
