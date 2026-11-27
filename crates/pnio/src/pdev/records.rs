@@ -737,4 +737,31 @@ mod tests {
             assert!(read(&p, r.index, r.slot, r.subslot).is_some(), "{idx:#06x}");
         }
     }
+
+    #[test]
+    fn read_requests_target_the_indices_we_serve_golden() {
+        // What the 1518 reads with TIA's diagnostics open: all four on the interface
+        // submodule, RecordDataLength 0x8000. `0xF820` and `0xF00C` are not PDEV
+        // records: `cm` answers them (empty), not `read`.
+        let p = pdev();
+        for (name, idx, pdev_record) in [
+            ("read_f841_req", 0xF841u16, true),
+            ("read_f842_req", 0xF842, true),
+            ("read_f820_req", 0xF820, false),
+            ("read_f00c_req", 0xF00C, false),
+        ] {
+            let r = ReadReq::parse(&crate::testutil::golden_in("pdev", name)).unwrap();
+            assert_eq!(
+                (r.index, r.slot, r.subslot),
+                (idx, 0, IFACE_SUBSLOT),
+                "{name}"
+            );
+            assert_eq!(r.record_data_length, 0x8000, "{name}");
+            assert_eq!(
+                read(&p, r.index, r.slot, r.subslot).is_some(),
+                pdev_record,
+                "{name}"
+            );
+        }
+    }
 }

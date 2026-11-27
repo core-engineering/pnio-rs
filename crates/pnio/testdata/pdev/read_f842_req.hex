@@ -1,0 +1,5 @@
+# frame 56540 of reads-2.pcap, plan8-20261030 (1518HF R/H, TIA V21): CPU Read 0xF842 on slot 0 subslot 0x8000, PNIO blocks only (IODReadReqHeader, 64 bytes)
+00 09 00 3c 01 00 00 05 e3 4c e8 34 d2 d3 15 42
+be b0 34 27 ea ba 92 12 00 00 00 00 00 00 80 00
+00 00 f8 42 00 00 80 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00

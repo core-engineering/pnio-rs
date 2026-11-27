@@ -423,6 +423,40 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_switch_lldpdu_golden() {
+        // The XC-208 on P0.3: Chassis ID is its MAC (subtype 4), Port ID a bare
+        // "port-003" (subtype 7, no ".<NameOfStation>" suffix), no Measured Delay TLV.
+        let frame = crate::testutil::golden_in("lldp", "switch_p3");
+        let (src, pdu) = parse_frame(&frame).unwrap();
+        assert_eq!(src, [0x20, 0x87, 0x56, 0xe3, 0x8b, 0xc5]);
+        assert_eq!(pdu.chassis_id.subtype, 4);
+        assert_eq!(pdu.chassis_id.as_text(), "20:87:56:e3:8b:c2");
+        assert_eq!(pdu.port_id, TlvId::local("port-003"));
+        assert_eq!(pdu.ttl, 20);
+        assert_eq!(pdu.pnio_delay, None);
+        assert_eq!(pdu.pnio_port_status, Some((0, 0)));
+        assert_eq!(
+            pdu.pnio_chassis_mac,
+            Some([0x20, 0x87, 0x56, 0xe3, 0x8b, 0xc2])
+        );
+        assert_eq!(
+            pdu.mac_phy,
+            Some(MacPhy {
+                autoneg: 0x03,
+                pmd: 0x6c00,
+                mau_type: 0x0010
+            })
+        );
+        // Port Description, System Name, System Description, Capabilities, Management
+        // Address, IEEE 802.3 Maximum Frame Size.
+        assert_eq!(pdu.unknown_tlvs, 6);
+        let peer = Peer::from_pdu(&pdu, src, Instant::now());
+        assert_eq!(peer.port_id, "port-003");
+        assert_eq!(peer.mac, [0x20, 0x87, 0x56, 0xe3, 0x8b, 0xc2]);
+        assert_eq!(peer.mau_type, Some(0x0010));
+    }
+
+    #[test]
     fn device_pdu_round_trips_and_has_the_pinned_tlv_order() {
         let pdu = build_device_pdu(
             "pnio-dev",

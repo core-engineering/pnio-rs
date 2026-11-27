@@ -59,6 +59,8 @@ Captures in `~/bench/captures/plan8-20261030/` (`tcpdump -w` writes classic pcap
 - **`lldpd` must stay off `eno2`** (`/etc/lldpd.d/only-eno1.conf`): the XC-208 otherwise sees two neighbours on P0.3.
 - **TIA screens:** the project's *Online & diagnostics* uses the I219; *Online access* showed the PLCSIM virtual adapter (`02:1b:1b:f4:60:01`), bridged to the same wire, and stayed greyed on the Reset page.
 
+**Goldens extracted (2026-11-27)** from that campaign with `bench/pcap_frame.py`: `testdata/dcp/{get,set_ip,set_name,signal,factory_reset}_req.hex`, `testdata/lldp/switch_p3.hex`, `testdata/pdev/read_{f841,f842,f820,f00c}_req.hex`, each with a `_golden` test; `docs/pdev-golden-frames.md` §4-6 hold the campaign table, the decoded frames and what is confirmed. The file list of Task 2 changes accordingly: one `factory_reset_req` instead of `reset_keep_im_req` / `reset_all_req`, `get_req` and `switch_p3` added. No capture holds a Write, so `connect_write_check`, `read_802a_req`, `read_8080_req` and `cpu_x1` are still missing, and with them the twins of the CheckPeers tests and Task 14's replay of the check records.
+
 Still open: `im-write` (no I&M load function found in TIA, and `connect` shows no I&M Write at AR setup), topology with the `Mismatch::Chassis` check, `cpu-lldp`, switchover.
 
 ## Deviations from spec (ruled 2026-10-10)

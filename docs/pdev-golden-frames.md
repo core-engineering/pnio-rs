@@ -1,6 +1,6 @@
 # PDEV / LLDP / DCP wire facts (Plan 8)
 
-> **Status: PROVISIONAL.** Sections 1-3 are pinned from the public Wireshark dissector sources (commit/URL cited per fact), not from the capture campaign. The capture campaign (plan Task 2) will add section 4 (campaign table), section 5 (decoded goldens) and confirm or override every line below; a confirmed line gets the frame number that proves it.
+> **Status: PARTLY CONFIRMED.** Sections 1-3 are pinned from the public Wireshark dissector sources (commit/URL cited per fact). The 2026-10-30 campaign on the 1518HF R/H (section 4) confirms the DCP facts, the switch's LLDPDU and the record reads; its goldens are decoded in section 5 and section 6 says, line by line, what is confirmed and by which frame. The PDEV check records, the CPU's own LLDPDU and the I&M writes were not captured: those lines stay provisional.
 
 **Sources.** Wireshark `master` at commit
 [`7e397dba1e948fa1e2e117083e9a7cf7df901472`](https://github.com/wireshark/wireshark/commit/7e397dba1e948fa1e2e117083e9a7cf7df901472)
@@ -72,6 +72,7 @@ static const value_string pn_dcp_BlockQualifier[] = {
 - **Mode 2 "Reset communication parameter" → BlockQualifier `0x0004`.**
 - **Mode 4 "Reset all stored data except the security configuration" → BlockQualifier `0x0008`.**
 - Mode 8 "Reset all stored data to factory values" → `0x0010`; mode 9 "Reset and restore data" → `0x0012`; mode 1 → `0x0002`; mode 3 → `0x0006`.
+- **Campaign result (§5.1):** TIA V21's *Reset to factory settings* does not send this block at all. It sends FactoryReset `5/5` with BlockQualifier `0x0000` and no mode. `5/6` and its modes stay untested against TIA.
 - The encoding matches spec §4.1 (`mode << 1`). **Note on spec §3.4 / §5.1:** the dissector's text for mode 4 is "all stored data *except the security configuration*", and the name the spec gives to mode 8 ("device restart", §2 Out) is "Reset all stored data to factory values" in the dissector. Which mode TIA sends for "Reset to factory settings" with / without "retain I&M data" is capture-only.
 
 ### 1.3 Signal (5/3)
@@ -467,17 +468,98 @@ Layout (`dissect_ieee_802_3_tlv`, L3190-3265): subtype u8 = 1, Auto-Negotiation 
   This is only applied when no NameOfStation was already taken from a locally-assigned Chassis ID (`if (pn_lldp_column_info->is_nos_assigned != true)`). Hint: the PROFINET "V2.3" combined form is `<portname>.<NameOfStation>`; the dissector says nothing about the port-name text itself (no `port-001` literal anywhere in the file). Note `strtok` splits on the first dot, so a dotted NameOfStation would be truncated in the column (display only).
 - Combined with 2.7 ([GOLD] MultipleInterfaceMode.NameOfDevice = 1 from the 1515), the expected Port ID form is `<port>.<NameOfStation>`; the `<port>` literal (`port-001`?) and the Chassis ID content when the combined form is used are **capture only**.
 
-## 4. Capture campaign — pending
+## 4. Capture campaign (2026-10-30)
 
-## 5. Decoded goldens — pending
+Bench: S7-1518HF R/H pair (FW V3.1.6, CPU MACs `ec:1c:5d:b0:bf:74` and `ec:1c:5d:b0:c1:12`), SCALANCE XC-208 (FW V04.03.01, device on P0.3), TIA Portal V21 on a laptop (`94:10:5a:61:2c:03`; *Online access* goes out through the PLCSIM virtual adapter `02:1b:1b:f4:60:01`), `pnio` device on the edge (`8c:f3:19:cd:19:f8`), 2 ms update time. Captures taken on the device's interface with `tcpdump -w` (classic pcap whatever the extension), kept out of git in `captures/plan8-20261030/`. Frames are extracted with `bench/pcap_frame.py`.
+
+| File | What | Goldens taken |
+|---|---|---|
+| `connect.pcapng` | device start to AR `Data` | `lldp/switch_p3` (frame 1886) |
+| `dcp-series.pcap` | TIA Flash LED and Assign IP, before the device answered DCP Get | none (TIA stops after 5 unanswered Gets) |
+| `dcp-series-2.pcap` | TIA Flash LED, Assign name, Assign IP, with Get answered | `dcp/signal_req` (42716), `dcp/set_name_req` (54536), `dcp/get_req` (62501), `dcp/set_ip_req` (62535) |
+| `dcp-reset.pcap`, `dcp-reset-2.pcap` | TIA *Reset to factory settings*, then the name given back | `dcp/factory_reset_req` (`dcp-reset.pcap` 483394) |
+| `reads.pcap` | TIA diagnostics open, `0xF820`/`0xF00C` still refused (AR loops) | none |
+| `reads-2.pcap` | same, both read as empty records, AR stable | `pdev/read_f841_req` (56544), `pdev/read_f842_req` (56540), `pdev/read_f820_req` (190301), `pdev/read_f00c_req` (195743) |
+| `topology-im.pcap`, `vlan-restored.pcap` | idle AR, before and after the VLANs were put back | none |
+
+Not captured, for lack of a TIA download with the topology configured or of a free CPU port:
+
+- the Connect-phase Write of `0x802B` / `0x802F` (`pdev/connect_write_check`): **no capture holds a single Write (opnum 3)**, at AR setup or later, so neither PDPortDataCheck, PDPortDataAdjust, PDInterfaceAdjust (`0x8071`) nor I&M1-3 (`0xAFF1`-`0xAFF3`) were ever written;
+- reads of `0x802A` and `0x8080` (TIA did not issue them with the *Ports* page closed);
+- the CPU's LLDPDU (`lldp/cpu_x1`): LLDP is link-local and the device sits behind the switch.
+
+## 5. Decoded goldens
+
+All files are in `crates/pnio/testdata/`; the first line of each names its capture and frame. DCP and LLDP goldens are whole Ethernet frames (untagged, padded to 60 bytes), the read goldens start at the `IODReadReqHeader`.
+
+### 5.1 DCP (TIA to the device, unicast, FrameID `0xFEFD`)
+
+| Golden | Service | Xid | Blocks (`option/suboption len: payload`) | Decoded |
+|---|---|---|---|---|
+| `dcp/get_req` | Get (3) | `0x09010010` | `01 02`, `03 3d` (no length: a Get lists pairs) | IP parameter `1/2` and DHCP client identifier `3/61` |
+| `dcp/set_ip_req` | Set (4) | `0x09030009` | `1/2 len 14: 00 01, ac 10 02 0a, ff ff ff 00, ac 10 02 0a` | BlockQualifier `0x0001` permanent; IP `172.16.2.10`, mask `255.255.255.0`, gateway `172.16.2.10` |
+| `dcp/set_name_req` | Set (4) | `0x09050008` | `2/2 len 10: 00 01, "pnio-dev"` | BlockQualifier `0x0001` permanent; the name follows unpadded, `len - 2` bytes |
+| `dcp/signal_req` | Set (4) | `0x09010005` | `5/3 len 4: 00 00, 01 00` | BlockQualifier `0x0000`; SignalValue `0x0100` "Flash Once". TIA sends it twice 5 ms apart, then again every 4 s while the *Flash LED* box is ticked (`dcp-series-2.pcap` 42716, 42723, 46740) |
+| `dcp/factory_reset_req` | Set (4) | `0x0901000d` | `5/5 len 2: 00 00` | FactoryReset, BlockQualifier `0x0000`, no value |
+
+The order TIA follows for *Assign IP address* (`dcp-series-2.pcap`): Get `1/2 + 3/61` twice (62501, 62510), Set IP (62535), Get again (63553). With Get unanswered (`dcp-series.pcap`) TIA sends 5 Gets a second apart and gives up without a Set. The CPU's own Set IP at AR start stays temporary (qualifier `0x0000`, `dcp-series-2.pcap` 85833), as in `testdata/cm/dcp_set_req.hex`.
+
+### 5.2 LLDP: the XC-208 on P0.3 (`lldp/switch_p3`, 280 bytes)
+
+TLVs in wire order:
+
+| TLV | Bytes | Decoded |
+|---|---|---|
+| Chassis ID (1) | `02 07 04 20 87 56 e3 8b c2` | **subtype 4 (MAC)**, `20:87:56:e3:8b:c2` (the switch's interface MAC; the frame's source `…:c5` is the port MAC) |
+| Port ID (2) | `04 09 07 "port-003"` | subtype 7, **bare `port-003`**, no `.<NameOfStation>` suffix |
+| TTL (3) | `06 02 00 14` | 20 s |
+| Port Description (4) | 42 bytes | `Siemens, SIMATIC NET, Ethernet Port, X1 P3` |
+| System Name (5) | 15 bytes | `sysName Not Set` |
+| System Description (6) | 108 bytes | `Siemens, SIMATIC NET, SCALANCE XC208, 6GK5 208-0BA00-2AC2, …` |
+| System Capabilities (7) | `0e 04 00 04 00 04` | bridge |
+| Management Address (8) | 20 bytes | IPv4 `192.168.1.12`, ifIndex 61 |
+| PROFINET Port Status (`00-0E-CF`, 2) | `fe 08 00 0e cf 02 00 00 00 00` | RTClass2 OFF, RTClass3 OFF |
+| PROFINET Chassis MAC (`00-0E-CF`, 5) | `fe 0a 00 0e cf 05 20 87 56 e3 8b c2` | `20:87:56:e3:8b:c2` |
+| 802.3 MAC/PHY (`00-12-0F`, 1) | `fe 09 00 12 0f 01 03 6c 00 00 10` | autoneg `0x03`, PMD `0x6C00`, MAU `0x0010` |
+| 802.3 Maximum Frame Size (`00-12-0F`, 4) | `fe 06 00 12 0f 04 05 f2` | 1522 |
+| End (0) | `00 00` | |
+
+No Measured Delay TLV (PROFINET subtype 1). The switch has no NameOfStation: that is why its Chassis ID is a MAC and its Port ID has no suffix. A named PROFINET neighbour may use the combined form; only the CPU's LLDPDU can tell.
+
+For comparison, what this crate sends (`connect.pcapng` frame 1, 110 bytes, not a golden): Chassis ID subtype 7 `pnio-dev`, Port ID subtype 7 `port-001.pnio-dev`, TTL 20, Measured Delay (all 0), Port Status, Chassis MAC, MAC/PHY `03 6c 00 00 10`, End.
+
+### 5.3 Record reads by the CPU (`pdev/read_*_req`, 64 bytes each)
+
+All four are a single `IODReadReqHeader` (BlockType `0x0009`, BlockLength `0x003c`, version 1.0), opnum 2 (Read on the AR, not ReadImplicit):
+
+```text
+00 09 00 3c 01 00            BlockHeader
+00 06                        SeqNumber (differs per request)
+e3 4c e8 34 … ea ba 92 12    ARUUID
+00 00 00 00                  API 0
+00 00  80 00                 Slot 0, Subslot 0x8000 (interface submodule)
+00 00                        padding
+f8 41                        Index
+00 00 80 00                  RecordDataLength 0x8000
+00 × 24                      TargetARUUID NIL + padding
+```
+
+| Golden | Index | Target | Served by |
+|---|---|---|---|
+| `pdev/read_f841_req` | `0xF841` PDRealData | slot 0, subslot `0x8000` | `pdev::records::read` |
+| `pdev/read_f842_req` | `0xF842` PDExpectedData | slot 0, subslot `0x8000` | `pdev::records::read` |
+| `pdev/read_f820_req` | `0xF820` ARData for one AR | slot 0, subslot `0x8000` | `cm`, empty record |
+| `pdev/read_f00c_req` | `0xF00C` Diagnosis, Maintenance, Qualified and Status for one AR | slot 0, subslot `0x8000` | `cm`, empty record |
+
+They were seen with TIA's diagnostics open. An "invalid index" answer to `0xF820` or `0xF00C` is followed within 1 ms by `ERR-RTA 0xCF81FD12` (`reads.pcap`). In `reads.pcap` the same indices also arrive as ReadImplicit (opnum 5), from both CPUs.
 
 ## 6. Spec §4 (verify) items — resolution table
 
 | Spec item | Provisional value | Evidence | Status |
 |---|---|---|---|
-| ResetToFactory qualifier encoding (§4.1) | Mode = `BlockQualifier >> 1`; mode 2 → `0x0004`, mode 4 → `0x0008` (mode 8 → `0x0010`). Matches spec. Mode 4 text is "Reset all stored data except the security configuration"; which mode TIA sends with / without "retain I&M data" unknown | [DCP] L213-226, L1477 (`BlockQualifier >> 1`), L1892 (mask `0xFFFE`) | provisional (encoding pinned; TIA's mode choice capture-only) |
-| PMD auto-negotiation advertised (§4.2) | `0x6C00` (10BASE-T HD+FD, 100BASE-TX HD+FD, IEEE bit order); **spec's `0x6c01` adds 1000BASE-T FD** | [LLDP] L1353-1368 (`AUTONEG_*`), L3222-3243 | provisional |
-| Autoneg support/status; operational MAU (§4.2) | `0x03` (bit0 supported, bit1 enabled); MAU `0x0010` 100BaseTXFD | [LLDP] L5765-5772, L1160 | provisional (matches spec) |
+| ResetToFactory qualifier encoding (§4.1) | Mode = `BlockQualifier >> 1`; mode 2 → `0x0004`, mode 4 → `0x0008` (mode 8 → `0x0010`). Matches spec. Mode 4 text is "Reset all stored data except the security configuration"; which mode TIA sends with / without "retain I&M data" unknown | [DCP] L213-226, L1477 (`BlockQualifier >> 1`), L1892 (mask `0xFFFE`) | encoding provisional. **TIA V21 sends FactoryReset `5/5` qualifier `0x0000` instead** (`dcp-reset.pcap` 483394, `dcp-reset-2.pcap` 51193); no "retain I&M" on the wire |
+| PMD auto-negotiation advertised (§4.2) | `0x6C00` (10BASE-T HD+FD, 100BASE-TX HD+FD, IEEE bit order); **spec's `0x6c01` adds 1000BASE-T FD** | [LLDP] L1353-1368 (`AUTONEG_*`), L3222-3243 | **confirmed** for a 100 Mbit/s Siemens port: the XC-208 sends `0x6C00` (`connect.pcapng` 1886) |
+| Autoneg support/status; operational MAU (§4.2) | `0x03` (bit0 supported, bit1 enabled); MAU `0x0010` 100BaseTXFD | [LLDP] L5765-5772, L1160 | **confirmed**: `03 … 00 10` from the XC-208 (`connect.pcapng` 1886) |
 | PDPortDataReal field order / BlockVersion (§4.3) | BlockVersion **1.0 only**; header, pad 2, Slot, Subslot, LenOwnPortID, OwnPortID, NumberOfPeers, pad→4, [LenPeerPortID, PeerPortID, LenPeerChassisID, PeerChassisID, pad→4, LineDelay u32, PeerMAC 6, pad→4], MAUType u16, pad 2, DomainBoundary u32, MulticastBoundary u32, LinkState.Port u8, LinkState.Link u8, pad 2, MediaType u32 | [PNIO] L10082-10213, [PN] L1506-1519 | provisional |
 | LinkState naming (§4.3) | Byte 1 = LinkState.Port (0 unknown … 5 forwarding), byte 2 = LinkState.Link (1 up, 2 down); spec swaps the names, bytes `00 01` unchanged | [PNIO] L3538-3561, L10184-10190 | provisional (Port value capture-only) |
 | PDInterfaceDataReal layout (§4.3) | header, LenOwnStationName u8 (no pad before), name, pad→4, MAC 6, pad→4, IP, mask, gateway | [PNIO] L12643-12680 | provisional |
@@ -485,9 +567,14 @@ Layout (`dissect_ieee_802_3_tlv`, L3190-3265): subtype u8 = 1, Auto-Negotiation 
 | ResetToFactoryModes XSD separator | `base:ValueListT`, pattern `((\d+\.\.\d+)\|(\d+))(( \d+\.\.\d+)\|( \d+))*` → **space-separated** values or `a..b` ranges, e.g. `ResetToFactoryModes="2 4"` | [XSD] DeviceProfile-v2.31 L424 `<xsd:attribute name="ResetToFactoryModes" type="base:ValueListT" />`; Primitives-v2.31 L72-79 | pinned from the TIA-shipped XSD (GSD checker still to confirm) |
 | CertificationInfo position in DAP | Child element of `DeviceAccessPointItem`, sequence `ModuleInfo` → **`CertificationInfo` (minOccurs 0)** → `SubslotList` → `IOConfigData` → `UseableModules` → `ARVendorBlock` … | [XSD] DeviceProfile-v2.31 L268-276 (`DeviceAccessPointItemT`: `<xsd:element name="ModuleInfo" …/>` then `<xsd:element name="CertificationInfo" type="gsdml:CertificationInfoT" minOccurs="0" />`) | pinned from XSD |
 | CertificationInfo enumerations | `ConformanceClass` required, pattern `A\|B\|C`; `ApplicationClass` required, `base:TokenListT` = pattern `([0-9a-zA-Z_]+;)*([0-9a-zA-Z_]+)?` (semicolon-separated tokens, **no enumeration in the XSD**, empty allowed); `NetloadClass` optional, pattern `I\|II\|III`; optional child `ProfileList/ProfileItem(@ProfileName, @Class)` | [XSD] DeviceProfile-v2.31 L443-470; Primitives-v2.31 L91-98. In v2.4 `ApplicationClass` is optional on `CertificationInfo` and a `CertificationInfoExt` child appears (DeviceProfile-v2.4 L298-302, L506-520) | pinned from XSD (allowed ApplicationClass tokens: not in XSD, checker/spec text needed) |
-| LLDP Port ID format (§4.2) | Form `<port>.<NameOfStation>` indicated by the CPU's PDInterfaceAdjust (MultipleInterfaceMode.NameOfDevice = 1); the dissector parses `<port>.<NoS>` on `"."` but gives no port-name literal | [PNIO] L1987-1990; [GOLD] write_req.hex `02 50 00 08 01 00 00 00 00 00 00 01`; [LLDP] L3900-3920 | **capture only** |
+| LLDP Port ID format (§4.2) | Form `<port>.<NameOfStation>` indicated by the CPU's PDInterfaceAdjust (MultipleInterfaceMode.NameOfDevice = 1); the dissector parses `<port>.<NoS>` on `"."` but gives no port-name literal | [PNIO] L1987-1990; [GOLD] write_req.hex `02 50 00 08 01 00 00 00 00 00 00 01`; [LLDP] L3900-3920 | **still open**: the XC-208, which has no NameOfStation, sends a bare `port-003` with a MAC Chassis ID (`connect.pcapng` 1886); the CPU's own form is not captured |
 | Shutdown LLDPDU content (§4.2) | Chassis ID, Port ID, TTL = 0, End only | [LLDP] L5151-5156 | provisional (dissector rule) |
 | CheckPeers / short sub-block padding (§4.3) | Dissector decodes no padding in CheckPeers; TIA's trailing padding inside BlockLength unknown | [PNIO] L10921-10963, L18455 | capture only |
 | AdjustPeerToPeerBoundary bit 0 (§4.3, "no behaviour") | bit 0 = 1 means "LLDP agent shall not send LLDP frames" on that port | [PNIO] L3334-3337, mask L22520-22523 | provisional (whether TIA sets it: capture only) |
+| NameOfStation / IP Set qualifier (§4.1) | `0x0001` permanent from TIA, `0x0000` temporary from the CPU | `dcp-series-2.pcap` 54536, 62535, 85833 | **confirmed** |
+| Signal value (§4.1) | qualifier `0x0000`, SignalValue `0x0100` | `dcp-series-2.pcap` 42716 | **confirmed** |
+| DCP Get before Set (not in the spec) | TIA reads `1/2` and `3/61` before *Assign IP address* and gives up if unanswered | `dcp-series.pcap` 78946ff, `dcp-series-2.pcap` 62501 | **confirmed** |
+| Indices the controller reads (§4.3) | `0xF841`, `0xF842`, `0xF820`, `0xF00C`, all on (0, `0x8000`), RecordDataLength `0x8000`; `0xAFF0` on the submodules | `reads-2.pcap` 56544, 56540, 190301, 195743 | **confirmed**; `0x802A` and `0x8080` not seen |
+| I&M1-3 written by TIA under GSDML V2.31 (H1) | no Write in any capture | section 4 | **not confirmed**: no I&M write function found in TIA, to retry with a download |
 
 **Not found:** a block named "CheckMRPPortData" (searched `pn_io_block_type[]` and the `dissect_block` switch; only `0x0213` PDInterfaceMrpDataCheck and `0x0235` PDPortMrpIcDataCheck exist); a decoder for LLDP PROFINET subtypes 3 (Alias) and 7 (MauType Extension) (named, not dissected); any `port-001` literal or Siemens-specific Port ID format in `packet-lldp.c`; BlockVersion 1.1/1.2 branches for PDPortDataReal (only 1.0); `packet-pn-io.c` (the file is `packet-dcerpc-pn-io.c`).

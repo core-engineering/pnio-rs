@@ -63,3 +63,18 @@ pub fn build_get_response(
     write_blocks(&blocks, &mut out);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_tia_get_request_golden() {
+        // What TIA sends before *Assign IP address*: IP parameter and DHCP client id.
+        let frame = crate::testutil::golden_in("dcp", "get_req");
+        let (_, off) = EthHeader::parse(&frame).unwrap();
+        let (header, blocks) = DcpHeader::parse(&frame[off + 2..]).unwrap();
+        assert_eq!(header.service_id, ServiceId::Get);
+        assert_eq!(parse_get_request(blocks).unwrap(), vec![(1, 2), (3, 61)]);
+    }
+}

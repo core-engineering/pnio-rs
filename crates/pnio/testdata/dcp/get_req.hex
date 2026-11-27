@@ -1,0 +1,5 @@
+# frame 62501 of dcp-series-2.pcap, plan8-20261030 (1518HF R/H, TIA V21): TIA DCP Get IP (1/2) + DHCP (3/61), sent before Assign IP
+8c f3 19 cd 19 f8 94 10 5a 61 2c 03 88 92 fe fd
+03 00 09 01 00 10 00 00 00 04 01 02 03 3d 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00

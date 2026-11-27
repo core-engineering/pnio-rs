@@ -50,6 +50,13 @@ pub fn golden_alarm(name: &str) -> Vec<u8> {
     parse_hex(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
 }
 
+/// A Plan 8 golden from `testdata/<dir>/<name>.hex` (2026-10-30 campaign on the 1518HF
+/// R/H with TIA V21, see `docs/pdev-golden-frames.md` §4-5).
+pub fn golden_in(dir: &str, name: &str) -> Vec<u8> {
+    let path = format!("{}/testdata/{dir}/{name}.hex", env!("CARGO_MANIFEST_DIR"));
+    parse_hex(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
+}
+
 /// An untagged DCP Set request frame: `EthHeader` (PROFINET EtherType) + FrameID
 /// `0xFEFD` + `DcpHeader { Set, Request, xid, response_delay 0, data_length }` + the
 /// blocks, whose `block_info` carries the request's `BlockQualifier`.

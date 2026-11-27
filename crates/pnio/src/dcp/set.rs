@@ -480,6 +480,55 @@ mod tests {
         assert_eq!(reset_mode(q_all), 4);
     }
 
+    fn golden_set(name: &str) -> SetRequest {
+        let frame = crate::testutil::golden_in("dcp", name);
+        parse_set_request(blocks_of(&frame)).unwrap()
+    }
+
+    #[test]
+    fn parses_set_name_request_golden() {
+        // TIA *Assign PROFINET device name*: permanent, the name unpadded in the block.
+        assert_eq!(
+            golden_set("set_name_req").blocks,
+            vec![SetBlock::NameOfStation {
+                qualifier: QUALIFIER_PERMANENT,
+                name: "pnio-dev".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_set_ip_request_golden() {
+        // TIA *Assign IP address*: permanent, where the CPU's own Set at AR start
+        // (`testdata/cm/dcp_set_req.hex`) is temporary (qualifier 0).
+        assert_eq!(
+            golden_set("set_ip_req").blocks,
+            vec![SetBlock::IpSuite {
+                qualifier: QUALIFIER_PERMANENT,
+                ip: [172, 16, 2, 10],
+                subnet: [255, 255, 255, 0],
+                gateway: [172, 16, 2, 10],
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_signal_and_reset_requests_golden() {
+        // TIA *Flash LED*: qualifier 0, SignalValue "Flash Once".
+        assert_eq!(
+            golden_set("signal_req").blocks,
+            vec![SetBlock::Signal {
+                qualifier: 0,
+                value: 0x0100
+            }]
+        );
+        // TIA *Reset to factory settings* is FactoryReset (5/5), not ResetToFactory (5/6).
+        assert_eq!(
+            golden_set("factory_reset_req").blocks,
+            vec![SetBlock::FactoryReset]
+        );
+    }
+
     #[test]
     fn reset_mode_reads_bits_1_to_4() {
         assert_eq!(reset_mode(0x0004), 2);
