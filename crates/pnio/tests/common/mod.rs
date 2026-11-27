@@ -73,7 +73,8 @@ pub fn synthetic_connect_req(model: &pnio::cm::DeviceModel) -> Vec<u8> {
 
     let golden = golden("connect_req");
     let mut hdr = RpcHeader::parse(&golden[RPC_OFF..]).unwrap();
-    let ar = pnio::cm::ArBlockReq::parse(&golden[RPC_OFF + SYNTH_BLOCKS_OFF + 6..]).unwrap();
+    let (_, ar_body) = BlockHeader::parse(&golden[RPC_OFF + SYNTH_BLOCKS_OFF..]).unwrap();
+    let ar = pnio::cm::ArBlockReq::parse(ar_body).unwrap();
 
     // --- ARBlockReq: same values as the bench CPU, station name included ---
     let mut body = Vec::new();

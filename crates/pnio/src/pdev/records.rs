@@ -382,13 +382,11 @@ mod tests {
         let mut bad = sub(ty::CHECK_MAU_TYPE, &[0, 0x10]);
         bad[3] = 0x40;
         assert!(parse_check(&check_with(&bad)).is_err());
-        // A sub-block with BlockLength 0 (less than its own version bytes) is skipped.
+        // A sub-block with BlockLength 0 (less than its own version bytes) is no block:
+        // the record is refused, a valid sub-block after it does not save it.
         let mut zero = vec![0x02, 0x0B, 0x00, 0x00, 0x01, 0x00];
         zero.extend(sub(ty::CHECK_MAU_TYPE, &[0, 0x10]));
-        assert_eq!(
-            parse_check(&check_with(&zero)).unwrap().mau_type,
-            Some(0x0010)
-        );
+        assert!(parse_check(&check_with(&zero)).is_err());
         // Zero-length strings are accepted (they will simply never match a neighbour).
         let c = parse_check(&check_with(&sub(ty::CHECK_PEERS, &[1, 0, 0]))).unwrap();
         assert_eq!(

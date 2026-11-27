@@ -79,6 +79,15 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Ends the parse of a block body: fails if bytes are left unread, which means the
+    /// block's `BlockLength` is larger than its fields need.
+    pub fn finish(&self) -> Result<(), BlockError> {
+        if self.remaining() != 0 {
+            return Err(BlockError::Malformed("bytes after the block's fields"));
+        }
+        Ok(())
+    }
+
     /// Reads one byte, advancing the cursor by 1.
     pub fn u8(&mut self) -> Result<u8, BlockError> {
         self.need(1)?;
@@ -164,8 +173,9 @@ impl BlockHeader {
             return Err(BlockError::BadVersion(version_high, version_low));
         }
         let available = buf.len() - Self::LEN;
-        let body_len = (block_length as usize).saturating_sub(2);
-        if body_len > available {
+        // `BlockLength` counts the two version bytes: below 2 it describes no block.
+        let body_len = (block_length as usize).wrapping_sub(2);
+        if block_length < 2 || body_len > available {
             return Err(BlockError::BadLength {
                 declared: block_length,
                 available,
@@ -245,6 +255,7 @@ impl ArBlockReq {
         let name_bytes = c.bytes(name_len)?;
         let station_name = String::from_utf8(name_bytes.to_vec())
             .map_err(|_| BlockError::Malformed("station name not valid utf-8"))?;
+        c.finish()?;
         Ok(ArBlockReq {
             ar_type,
             ar_uuid,
@@ -369,6 +380,7 @@ impl IocrBlockReq {
             }
             apis.push(IocrApi { api, io_data, iocs });
         }
+        c.finish()?;
         Ok(IocrBlockReq {
             iocr_type,
             reference,
@@ -502,6 +514,7 @@ impl ExpectedSubmoduleBlockReq {
                 submodules,
             });
         }
+        c.finish()?;
         Ok(ExpectedSubmoduleBlockReq { apis })
     }
 
@@ -566,6 +579,7 @@ impl AlarmCrBlockReq {
         let max_alarm_data_length = c.u16()?;
         let tag_header_high = c.u16()?;
         let tag_header_low = c.u16()?;
+        c.finish()?;
         Ok(AlarmCrBlockReq {
             alarm_cr_type,
             lt,
@@ -602,6 +616,44 @@ mod tests {
         );
         assert_eq!(all[0].0.block_length, 91);
         assert_eq!(all[0].1.len(), 89);
+    }
+
+    #[test]
+    fn block_length_below_the_version_bytes_is_rejected() {
+        // BlockLength counts the two version bytes: 0 and 1 cannot be a block.
+        for declared in [0u16, 1] {
+            let mut b = vec![0x01, 0x03];
+            b.extend_from_slice(&declared.to_be_bytes());
+            b.extend_from_slice(&[1, 0, 0xaa, 0xbb]);
+            assert_eq!(
+                BlockHeader::parse(&b),
+                Err(BlockError::BadLength {
+                    declared,
+                    available: 2
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn connect_blocks_reject_bytes_after_their_fields() {
+        // A BlockLength larger than the block's fields need leaves bytes the parser
+        // never looked at: the block is not what its type says.
+        let b = connect_blocks();
+        let all = BlockHeader::read_all(&b).unwrap();
+        let longer = |i: usize| {
+            let mut body = all[i].1.to_vec();
+            body.push(0);
+            body
+        };
+        let trailing = || BlockError::Malformed("bytes after the block's fields");
+        assert_eq!(ArBlockReq::parse(&longer(0)), Err(trailing()));
+        assert_eq!(IocrBlockReq::parse(&longer(1)), Err(trailing()));
+        assert_eq!(
+            ExpectedSubmoduleBlockReq::parse(&longer(3)),
+            Err(trailing())
+        );
+        assert_eq!(AlarmCrBlockReq::parse(&longer(8)), Err(trailing()));
     }
 
     #[test]
