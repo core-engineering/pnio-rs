@@ -95,6 +95,14 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
   oversized request (> 72 KiB) is dropped without a PNIO error response, and our fragmented
   responses are blasted without a retransmission timer (a lost last fragment is recovered
   by the controller retransmitting its request, answered from the cache).
+- **Response to our ApplicationReady call not matched on `seq_num`**: `Cm` feeds the AR
+  machine only a Response that carries our activity UUID and comes from the controller's IP
+  address while a call of ours is outstanding, and reads its body from `frag_len`; it does
+  not compare the Response's `seq_num` with the call's. Two `device` unit tests
+  (`active_diagnosis_is_replayed_on_the_next_data`,
+  `stale_abort_does_not_tear_down_an_ar_rebuilt_in_the_same_step`) answer a second AR's call
+  (seq_num 1 or more) with the captured `appready_res` (seq_num 0). Adding the check needs
+  those tests to renumber the replayed Response like they renumber the requests.
 - **`ModuleDiffBlock`** — not produced by our Connect response; a config mismatch is currently
   rejected with an explicit status rather than reported via `ModuleDiffBlock`. Revisit when
   partial/mismatched module plugging needs to be supported.

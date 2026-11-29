@@ -328,7 +328,23 @@ impl Cm {
         }
 
         if h.ptype == PacketType::Response {
-            let body = &buf[RpcHeader::LEN..];
+            // Only an answer to our ApplicationReady call reaches the AR machine: a call
+            // of ours is outstanding, the Response carries our activity, and it comes
+            // from the controller's IP address (it answers from a port of its own, not
+            // the one we called). The Response's seq_num is not compared with the
+            // call's: replay tests built on the captured exchange answer a later call
+            // with the captured Response (seq_num 0); see FOLLOWUPS.md.
+            let outstanding = self.current_call_seq.is_some() && h.activity == self.activity_seed;
+            let from_controller = self.controller_addr.is_some_and(|c| c.ip() == from.ip());
+            if !outstanding || !from_controller {
+                log::debug!(
+                    "ignoring DCE-RPC Response from {from} for activity {} seq_num {}: not \
+                     the answer to an outstanding call of ours",
+                    h.activity,
+                    h.seq_num
+                );
+                return Ok(output);
+            }
             // FRAG | LAST_FRAG with frag_num 0 is a complete single-fragment PDU.
             if h.is_fragment() && !(h.frag_num == 0 && h.is_last_fragment()) {
                 log::warn!(
@@ -338,7 +354,9 @@ impl Cm {
                 );
                 return Ok(output);
             }
-            // The controller answering our ApplicationReady call.
+            // The controller answering our ApplicationReady call: the body is the
+            // `frag_len` bytes after the header (`RpcHeader::parse` guarantees the header).
+            let body = h.fragment_body(buf)?;
             let (n, _blocks) = NdrResponse::parse(body, h.drep)?;
             let actions = self.ar.on(
                 Event::AppReadyRsp {
@@ -1657,6 +1675,81 @@ mod tests {
         let o = cm.handle_datagram(&res, cpu_cm(), now).unwrap();
         assert_eq!(o.notify, vec![(ArState::Data, None)]);
         assert_eq!(cm.state(), ArState::Data);
+    }
+
+    /// A `Cm` that has sent its ApplicationReady call (activity seed, seq_num 0).
+    fn cm_waiting_for_app_ready_rsp(now: Instant) -> Cm {
+        let mut cm = cm();
+        cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        cm.handle_datagram(&pdu("prmend_req"), cpu(), now).unwrap();
+        assert_eq!(cm.state(), ArState::AppReadySent);
+        cm
+    }
+
+    #[test]
+    fn a_response_that_is_not_for_the_outstanding_call_is_ignored() {
+        let now = Instant::now();
+        let mut cm = cm_waiting_for_app_ready_rsp(now);
+        let mut other_activity = pdu("appready_res");
+        other_activity[55] ^= 0xff; // last byte of the activity UUID
+        for (res, from) in [
+            (other_activity, cpu_cm()),
+            (pdu("appready_res"), other_host()),
+        ] {
+            let o = cm.handle_datagram(&res, from, now).unwrap();
+            assert_eq!(o, CmOutput::default());
+            assert_eq!(cm.state(), ArState::AppReadySent);
+        }
+        // The controller's answer, from any of its ports, is accepted.
+        let o = cm
+            .handle_datagram(&pdu("appready_res"), cpu(), now)
+            .unwrap();
+        assert_eq!(o.notify, vec![(ArState::Data, None)]);
+    }
+
+    #[test]
+    fn a_response_with_no_call_outstanding_is_ignored() {
+        let now = Instant::now();
+        let mut cm = cm();
+        let o = cm
+            .handle_datagram(&pdu("appready_res"), cpu_cm(), now)
+            .unwrap();
+        assert_eq!(o, CmOutput::default());
+        cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        let o = cm
+            .handle_datagram(&pdu("appready_res"), cpu_cm(), now)
+            .unwrap();
+        assert_eq!(o, CmOutput::default());
+        assert_eq!(cm.state(), ArState::Connected);
+    }
+
+    #[test]
+    fn a_response_body_is_the_frag_len_bytes_after_the_header() {
+        let now = Instant::now();
+        // frag_len (LE, bytes 74..76) declares more than the datagram holds: an error,
+        // not a parse of whatever follows the header.
+        let mut cm = cm_waiting_for_app_ready_rsp(now);
+        let mut res = pdu("appready_res");
+        res.truncate(RpcHeader::LEN + 30);
+        assert!(matches!(
+            cm.handle_datagram(&res, cpu_cm(), now),
+            Err(RpcError::TooShort { .. })
+        ));
+        // frag_len shorter than the NDR header: the bytes past it are not used.
+        let mut res = pdu("appready_res");
+        res[74..76].copy_from_slice(&10u16.to_le_bytes());
+        assert!(cm.handle_datagram(&res, cpu_cm(), now).is_err());
+        assert_eq!(cm.state(), ArState::AppReadySent);
+        // Shorter than a header: rejected by the header parser.
+        assert!(matches!(
+            cm.handle_datagram(&pdu("appready_res")[..RpcHeader::LEN - 1], cpu_cm(), now),
+            Err(RpcError::TooShort { .. })
+        ));
+        // Bytes past frag_len are ignored.
+        let mut res = pdu("appready_res");
+        res.extend_from_slice(&[0xee; 8]);
+        let o = cm.handle_datagram(&res, cpu_cm(), now).unwrap();
+        assert_eq!(o.notify, vec![(ArState::Data, None)]);
     }
 
     #[test]
