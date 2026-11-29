@@ -9,7 +9,9 @@ const VERSION: u8 = 4;
 
 /// `flags1` bit: this is the last (or only) fragment.
 pub const FLAG1_LAST_FRAG: u8 = 0x02;
-/// `flags1` bit: this PDU is a fragment of a larger PDU (not supported by this crate).
+/// `flags1` bit: this PDU is a fragment of a multi-PDU transmission. Fragmented requests
+/// are reassembled by [`Cm`](crate::cm::Cm); responses longer than one datagram are sent
+/// fragmented.
 pub const FLAG1_FRAG: u8 = 0x04;
 /// `flags1` bit: no `fack` (fragment acknowledgement) requested.
 pub const FLAG1_NO_FACK: u8 = 0x08;
@@ -17,7 +19,8 @@ pub const FLAG1_NO_FACK: u8 = 0x08;
 pub const FLAG1_IDEMPOTENT: u8 = 0x20;
 
 /// DCE-RPC `ptype` field: the PDU's role in the connectionless protocol. This crate
-/// only produces/consumes [`PacketType::Request`] and [`PacketType::Response`].
+/// produces/consumes [`PacketType::Request`] and [`PacketType::Response`], sends and
+/// accepts [`PacketType::Fack`] around fragmented calls, and tolerates the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacketType {
     /// A call request.
@@ -139,7 +142,9 @@ pub struct RpcHeader {
     pub ahint: u16,
     /// Length of this fragment's body in bytes.
     pub frag_len: u16,
-    /// Fragment number; this crate requires `0` (no fragmentation support).
+    /// Fragment number: the PDU's index within a fragmented Request/Response (`0` when
+    /// not fragmented); on a `fack`, the highest in-order fragment received (`0xFFFF` =
+    /// none).
     pub frag_num: u16,
     /// Authentication protocol identifier; `0` = none.
     pub auth_proto: u8,
@@ -154,7 +159,9 @@ impl RpcHeader {
     /// Parses the 80-byte header. Errors: [`RpcError::TooShort`] if `buf` is shorter
     /// than [`Self::LEN`]; [`RpcError::BadVersion`] if the version byte is not 4;
     /// [`RpcError::UnsupportedPtype`] via [`PacketType::from_u8`]; [`RpcError::Fragmented`]
-    /// if `frag_num != 0` or [`FLAG1_FRAG`] is set.
+    /// if a Request or Response has `frag_num != 0` without [`FLAG1_FRAG`] (inconsistent
+    /// fragment fields). Fragments themselves (`FLAG1_FRAG` set) parse successfully; see
+    /// [`RpcHeader::is_fragment`].
     pub fn parse(buf: &[u8]) -> Result<RpcHeader, RpcError> {
         if buf.len() < Self::LEN {
             return Err(RpcError::TooShort {
@@ -184,7 +191,12 @@ impl RpcHeader {
         let auth_proto = buf[78];
         let serial_lo = buf[79];
 
-        if frag_num != 0 || flags1 & FLAG1_FRAG != 0 {
+        // `frag_num` only means "fragment index" on Request/Response PDUs; a fack or a
+        // nocall carries the highest in-order fragment received there, FRAG clear.
+        if matches!(ptype, PacketType::Request | PacketType::Response)
+            && frag_num != 0
+            && flags1 & FLAG1_FRAG == 0
+        {
             return Err(RpcError::Fragmented { frag_num, flags1 });
         }
 
@@ -208,6 +220,41 @@ impl RpcHeader {
             auth_proto,
             serial_lo,
         })
+    }
+
+    /// `true` if [`FLAG1_FRAG`] is set: this PDU is one fragment of a multi-PDU
+    /// transmission (possibly the last, see [`RpcHeader::is_last_fragment`]).
+    pub fn is_fragment(&self) -> bool {
+        self.flags1 & FLAG1_FRAG != 0
+    }
+
+    /// `true` if [`FLAG1_LAST_FRAG`] is set: the last fragment of a multi-PDU transmission.
+    pub fn is_last_fragment(&self) -> bool {
+        self.flags1 & FLAG1_LAST_FRAG != 0
+    }
+
+    /// `true` unless [`FLAG1_NO_FACK`] is set: the sender of this fragment asks for a `fack`.
+    pub fn wants_fack(&self) -> bool {
+        self.flags1 & FLAG1_NO_FACK == 0
+    }
+
+    /// The 16-bit serial number (`serial_hi << 8 | serial_lo`) of this PDU transmission.
+    pub fn serial(&self) -> u16 {
+        u16::from(self.serial_hi) << 8 | u16::from(self.serial_lo)
+    }
+
+    /// This PDU's body: the `frag_len` bytes that follow the header in `buf` (the
+    /// datagram the header was parsed from). Bytes past `frag_len` are not part of it.
+    /// [`RpcError::TooShort`] if `buf` holds fewer than `LEN + frag_len` bytes.
+    pub fn fragment_body<'a>(&self, buf: &'a [u8]) -> Result<&'a [u8], RpcError> {
+        let end = Self::LEN + usize::from(self.frag_len);
+        if buf.len() < end {
+            return Err(RpcError::TooShort {
+                need: end,
+                have: buf.len(),
+            });
+        }
+        Ok(&buf[Self::LEN..end])
     }
 
     /// Serializes the 80-byte header in its own `drep`'s byte order. Inverse of
@@ -292,18 +339,90 @@ mod tests {
         let mut f = golden("connect_req")[RPC_OFF..].to_vec();
         f[0] = 5;
         assert!(matches!(RpcHeader::parse(&f), Err(RpcError::BadVersion(5))));
-        let mut f = golden("connect_req")[RPC_OFF..].to_vec();
-        f[2] |= FLAG1_FRAG;
-        assert!(matches!(
-            RpcHeader::parse(&f),
-            Err(RpcError::Fragmented { .. })
-        ));
+        // A non-zero `frag_num` on a Request without the FRAG flag is inconsistent
+        // (still rejected). A PDU *with* the FRAG flag is now accepted: see
+        // `accepts_request_fragments` below.
         let mut f = golden("connect_req")[RPC_OFF..].to_vec();
         f[76] = 1; // frag_num (LE low byte)
-        assert!(matches!(
+        assert_eq!(
             RpcHeader::parse(&f),
-            Err(RpcError::Fragmented { .. })
-        ));
+            Err(RpcError::Fragmented {
+                frag_num: 1,
+                flags1: FLAG1_IDEMPOTENT
+            })
+        );
+    }
+
+    #[test]
+    fn accepts_request_fragments() {
+        let mut f = golden("connect_req")[RPC_OFF..].to_vec();
+        f[2] |= FLAG1_FRAG;
+        let h = RpcHeader::parse(&f).unwrap();
+        assert!(h.is_fragment());
+        assert!(!h.is_last_fragment());
+        assert!(h.wants_fack());
+        assert_eq!(h.frag_num, 0);
+
+        // The flags of the controller that triggered fragment support: FRAG |
+        // IDEMPOTENT (0x24), fragment 1, no NO_FACK -> a fack is requested.
+        f[76] = 1;
+        let h = RpcHeader::parse(&f).unwrap();
+        assert_eq!((h.flags1, h.frag_num), (0x24, 1));
+        assert!(h.is_fragment() && h.wants_fack());
+
+        f[2] |= FLAG1_LAST_FRAG | FLAG1_NO_FACK;
+        let h = RpcHeader::parse(&f).unwrap();
+        assert!(h.is_last_fragment());
+        assert!(!h.wants_fack());
+    }
+
+    #[test]
+    fn fragment_header_roundtrips_byte_exact() {
+        let mut f = golden("connect_req")[RPC_OFF..].to_vec();
+        f[2] |= FLAG1_FRAG | FLAG1_LAST_FRAG;
+        f[7] = 0x01; // serial_hi
+        f[76..78].copy_from_slice(&0x0102u16.to_le_bytes()); // frag_num
+        f[79] = 0x02; // serial_lo
+        let h = RpcHeader::parse(&f).unwrap();
+        assert_eq!(h.frag_num, 0x0102);
+        assert_eq!(h.serial(), 0x0102);
+        let mut out = Vec::new();
+        h.write(&mut out);
+        assert_eq!(out, &f[..RpcHeader::LEN]);
+    }
+
+    #[test]
+    fn fack_with_frag_num_ffff_and_no_frag_flag_parses() {
+        // A fack carries the highest in-order fragment received in `frag_num`
+        // (0xFFFF = none) without the FRAG flag: not an inconsistent fragment.
+        let mut f = golden("connect_req")[RPC_OFF..].to_vec();
+        f[1] = PacketType::Fack.to_u8();
+        f[2] = 0;
+        f[76..78].copy_from_slice(&0xffffu16.to_le_bytes());
+        let h = RpcHeader::parse(&f).unwrap();
+        assert_eq!(h.ptype, PacketType::Fack);
+        assert_eq!(h.frag_num, 0xffff);
+        assert!(!h.is_fragment());
+    }
+
+    #[test]
+    fn fragment_body_honours_frag_len() {
+        let f = golden("connect_req")[RPC_OFF..].to_vec();
+        let h = RpcHeader::parse(&f).unwrap();
+        assert_eq!(h.fragment_body(&f).unwrap().len(), 577);
+        let mut short = f.clone();
+        short.truncate(RpcHeader::LEN + 100);
+        assert_eq!(
+            h.fragment_body(&short),
+            Err(RpcError::TooShort {
+                need: RpcHeader::LEN + 577,
+                have: RpcHeader::LEN + 100
+            })
+        );
+        // Trailing bytes past `frag_len` are not part of the fragment.
+        let mut long = f.clone();
+        long.extend_from_slice(&[0xaa; 4]);
+        assert_eq!(h.fragment_body(&long).unwrap(), &f[RpcHeader::LEN..]);
     }
 
     #[test]

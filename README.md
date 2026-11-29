@@ -114,7 +114,7 @@ TIA import and XSD validation steps).
 |---|---|---|
 | L2 framing, `AF_PACKET` transport, BPF filters, mock | `eth` | ✅ |
 | DCP Identify (name / all), Set‑IP | `dcp` | ✅ — Set‑name, Signal, Reset‑to‑factory: see Limitations |
-| DCE‑RPC CL codec, UDP transport | `rpc` | ✅ |
+| DCE‑RPC CL codec, UDP transport, fragmentation (reassembly, fack) | `rpc` | ✅ — fragmentation unit‑tested only |
 | AR state machine, records, reconnect | `cm` | ✅ HIL |
 | Cyclic exchange, watchdog, RT thread | `rt` | ✅ HIL — 500 µs / 1 ms, 0 missed ticks |
 | Alarm channel (RTA, retries, ERR‑RTA) | `alarm` | ✅ HIL — byte‑exact vs a p‑net capture |

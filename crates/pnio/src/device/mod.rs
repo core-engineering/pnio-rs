@@ -1174,6 +1174,64 @@ mod tests {
         assert_eq!(dev.state(), ArState::Connected);
     }
 
+    /// A device with 29 modules of one input submodule each (plus the DAP, interface
+    /// and port submodules): large enough for a controller to fragment its Connect.
+    fn setup_29_modules() -> DeviceSetup {
+        use crate::config::DeviceConfig;
+        use crate::data::FieldType;
+        let mut b = DeviceConfig::builder("pnio-dev");
+        for slot in 1..=29u16 {
+            b = b.input(Slot(slot), &[FieldType::Real; 4]);
+        }
+        DeviceSetup {
+            model: b.build().unwrap().model(MAC),
+            ..setup()
+        }
+    }
+
+    #[test]
+    fn fragmented_connect_of_a_29_module_device_through_the_loop() {
+        use crate::rpc::{NdrResponse, PacketType, RpcHeader};
+        use crate::testutil::{fragment_request, synthetic_connect_req};
+        let connect = synthetic_connect_req(&setup_29_modules().model);
+        let body = connect.len() - RpcHeader::LEN;
+        // Longer than one 1464-byte datagram can carry: a controller must fragment it.
+        assert!(body > 1384, "Connect body {body} bytes");
+        let cpu: std::net::SocketAddr = "172.16.2.100:54766".parse().unwrap();
+        for parts in [2usize, 3] {
+            let size = body.div_ceil(parts);
+            let frags = fragment_request(&connect, &vec![size; parts - 1], false);
+            assert_eq!(frags.len(), parts);
+            let rpc = MockRpcTransport::new();
+            for f in &frags {
+                rpc.push_rx(f.clone(), cpu);
+            }
+            let mut dev = Device::new(setup_29_modules(), MockTransport::new(), rpc);
+            let r = dev.step(Instant::now(), Some(Duration::ZERO)).unwrap();
+            assert_eq!(r.rpc_datagrams, parts);
+            assert_eq!(dev.state(), ArState::Connected, "{parts} fragments");
+            // One fack per fragment but the last, then the Connect response.
+            let sent = dev.rpc().sent();
+            assert_eq!(sent.len(), parts);
+            assert_eq!(r.sent, parts);
+            for (i, (bytes, to)) in sent[..parts - 1].iter().enumerate() {
+                let h = RpcHeader::parse(bytes).unwrap();
+                assert_eq!(
+                    (h.ptype, h.frag_num, *to),
+                    (PacketType::Fack, i as u16, cpu)
+                );
+            }
+            let (bytes, to) = &sent[parts - 1];
+            let h = RpcHeader::parse(bytes).unwrap();
+            assert_eq!(
+                (h.ptype, h.is_fragment(), *to),
+                (PacketType::Response, false, cpu)
+            );
+            let (n, _) = NdrResponse::parse(&bytes[RpcHeader::LEN..], h.drep).unwrap();
+            assert!(PnioStatus(n.status).is_ok());
+        }
+    }
+
     #[test]
     fn run_returns_when_flag_is_set_from_another_thread() {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));

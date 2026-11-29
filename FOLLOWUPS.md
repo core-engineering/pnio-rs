@@ -86,9 +86,15 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
   aborted AR is now announced on the wire, not just inferred from the next reconnect.
 - **`PnioStatus` constants** to re-verify against the purchased IEC 61158-6-10 once
   available (current values inferred from captures and p-net's public headers).
-- **RPC fragmentation** (multi-fragment DCE-RPC requests/responses) — out of scope for Plan 3,
-  rejected explicitly; not exercised by the bench (CPU's PDUs all fit one fragment). Revisit
-  if a larger config triggers it.
+- **RPC fragmentation** (multi-fragment DCE-RPC requests/responses) — implemented after a
+  controller fragmented its Connect request for a device with about 30 submodules (flags1
+  `0x24`, fack requested): request reassembly + `fack` (`rpc::frag`, `Cm`), fragmented
+  responses above 1384 body bytes. Unit-tested only; still open: validation against that
+  controller; `ping` is not answered (`working`/`nocall`), `cancel` is not acknowledged
+  (`cancel_ack`), a fragmented *Response* to our own ApplicationReady call is dropped, an
+  oversized request (> 72 KiB) is dropped without a PNIO error response, and our fragmented
+  responses are blasted without a retransmission timer (a lost last fragment is recovered
+  by the controller retransmitting its request, answered from the cache).
 - **`ModuleDiffBlock`** — not produced by our Connect response; a config mismatch is currently
   rejected with an explicit status rather than reported via `ModuleDiffBlock`. Revisit when
   partial/mismatched module plugging needs to be supported.

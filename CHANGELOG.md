@@ -6,8 +6,28 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+### Added
+
+- `rpc` / `cm`: DCE-RPC connectionless fragmentation. Fragmented requests (any opnum) are
+  reassembled per `(activity, seq_num)` before the usual handling: in-order fragments only,
+  duplicates acknowledged again and not appended, a gap acknowledged with the highest
+  in-order fragment so the sender resends; at most 4 calls in reassembly, 72 KiB per call,
+  dropped after 8 s without a fragment, on a newer sequence number of the same activity, or
+  on a `cancel`. Every fragment that requests it (no `NO_FACK`), except the last, is answered
+  with a `fack` PDU (body version 0). A response body longer than one 1464-byte datagram is
+  sent fragmented, and a `fack` from the controller resends the fragments it reports
+  missing. Triggered in practice by a controller that fragments its Connect request, e.g.
+  for a device with about 30 submodules. Unit-tested; not yet exercised against a
+  controller.
+- `RpcHeader::is_fragment`, `is_last_fragment`, `wants_fack`, `serial`, `fragment_body`.
+
 ### Changed
 
+- `RpcHeader::parse` accepts fragments (`FLAG1_FRAG`); `RpcError::Fragmented` is now only
+  returned for inconsistent fragment fields (a Request/Response with a non-zero `frag_num`
+  and no `FLAG1_FRAG`).
+- `Cm::handle_datagram` no longer warns about `fack`, `ping` and `ack` PDUs (logged at
+  `debug`; `ping` and `ack` are ignored) and logs a controller `cancel` at `info`.
 - MSRV raised from 1.74 to 1.77: `thiserror` 2.0.21 requires rustc 1.77.
 
 ## [0.1.0] — 2026-08-31

@@ -246,6 +246,40 @@ pub fn synthetic_connect_req(model: &crate::cm::DeviceModel) -> Vec<u8> {
     pdu
 }
 
+/// Splits the DCE-RPC request `pdu`'s body into fragments of the given sizes (one more
+/// fragment takes the rest), as a controller does for a request longer than one
+/// datagram: each gets the original header plus FRAG (and LAST_FRAG on the last),
+/// `frag_num` and serial = its index, its `frag_len`, and NO_FACK if `no_fack`.
+pub fn fragment_request(pdu: &[u8], sizes: &[usize], no_fack: bool) -> Vec<Vec<u8>> {
+    use crate::rpc::{RpcHeader, FLAG1_FRAG, FLAG1_LAST_FRAG, FLAG1_NO_FACK};
+    let h = RpcHeader::parse(pdu).unwrap();
+    let body = &pdu[RpcHeader::LEN..];
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for i in 0..=sizes.len() {
+        let last = i == sizes.len();
+        let end = if last { body.len() } else { pos + sizes[i] };
+        let mut f = h.clone();
+        f.flags1 |= FLAG1_FRAG;
+        if last {
+            f.flags1 |= FLAG1_LAST_FRAG;
+        }
+        if no_fack {
+            f.flags1 |= FLAG1_NO_FACK;
+        }
+        f.frag_num = i as u16;
+        f.serial_hi = (i >> 8) as u8;
+        f.serial_lo = i as u8;
+        f.frag_len = (end - pos) as u16;
+        let mut b = Vec::new();
+        f.write(&mut b);
+        b.extend_from_slice(&body[pos..end]);
+        out.push(b);
+        pos = end;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -27,6 +27,7 @@ pub use status::{ConnectBlock, PnioStatus};
 pub use write::{build_write_res, Record, WriteReq, INDEX_MULTIPLE_WRITE};
 
 use crate::im::{Im0, ImStore, INDEX_IM1, INDEX_IM3};
+use crate::rpc::frag::{fack_pdu, fragment_pdus, FackBody, FragOutcome, Reassembler, FACK_NONE};
 use crate::rpc::{
     Drep, NdrRequest, NdrResponse, Opnum, PacketType, RpcError, RpcHeader, Uuid, FLAG1_IDEMPOTENT,
     FLAG1_NO_FACK, PNIO_CONTROLLER_INTERFACE, PNIO_DEVICE_INTERFACE, PNIO_UDP_PORT,
@@ -91,8 +92,13 @@ pub enum CmError {
 /// p-net's value, required byte-for-byte by the golden ApplicationReady request.
 pub const RPC_ARGS_MAX: u32 = 1340;
 
-/// Maximum number of cached full response PDUs kept for retransmission, FIFO eviction.
+/// Maximum number of cached responses (each one PDU, or the fragments of a fragmented
+/// response) kept for retransmission, FIFO eviction.
 const CACHE_CAPACITY: usize = 4;
+
+/// A cached response: the call's `(activity, seq_num)` and the PDUs sent for it (one,
+/// or every fragment).
+type CachedResponse = ((Uuid, u32), Vec<Vec<u8>>);
 
 /// One outgoing RPC datagram: the raw bytes to send and the address to send them to.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,9 +185,11 @@ pub struct Cm {
     /// Controller address for outgoing calls, learned from the Connect request's
     /// source address (its IP, PNIO's well-known UDP port).
     controller_addr: Option<SocketAddr>,
-    /// Cached full response PDUs, keyed by `(activity, seq_num)`, FIFO eviction at
-    /// [`CACHE_CAPACITY`] entries.
-    cache: VecDeque<((Uuid, u32), Vec<u8>)>,
+    /// Cached responses, keyed by `(activity, seq_num)`, FIFO eviction at
+    /// [`CACHE_CAPACITY`] entries: the PDUs sent for the call (one, or every fragment).
+    cache: VecDeque<CachedResponse>,
+    /// Fragmented requests being reassembled (bounded; see `rpc::frag`).
+    reasm: Reassembler,
 }
 
 impl Cm {
@@ -199,6 +207,7 @@ impl Cm {
             current_call_seq: None,
             controller_addr: None,
             cache: VecDeque::new(),
+            reasm: Reassembler::new(),
         }
     }
 
@@ -237,6 +246,14 @@ impl Cm {
     /// [`NdrRequest::parse`]/[`NdrResponse::parse`], a foreign interface UUID) propagate to
     /// the caller to log and drop; PNIO-block-level parse failures are answered in-band
     /// with the appropriate PNIO status instead.
+    ///
+    /// Fragmented requests ([`FLAG1_FRAG`](crate::rpc::FLAG1_FRAG)) are reassembled per
+    /// `(activity, seq_num)` and handled once their last fragment arrives in order; every
+    /// fragment that asks for one (no [`FLAG1_NO_FACK`]) and is not the last is answered
+    /// with a `fack` PDU, and the response acknowledges the last. A response body longer
+    /// than one datagram (1464-byte PDU) is sent as several fragments. A `fack` from the
+    /// controller resends the fragments of a cached response it reports missing; `ping`
+    /// and `ack` are ignored, and a `cancel` drops the call's partial request.
     pub fn handle_datagram(
         &mut self,
         buf: &[u8],
@@ -244,10 +261,57 @@ impl Cm {
         now: Instant,
     ) -> Result<CmOutput, RpcError> {
         let h = RpcHeader::parse(buf)?;
-        let body = &buf[RpcHeader::LEN..];
         let mut output = CmOutput::default();
 
+        match h.ptype {
+            PacketType::Request | PacketType::Response => {}
+            PacketType::Fack => {
+                let body = buf.get(RpcHeader::LEN..).unwrap_or_default();
+                self.on_fack(&h, body, from, &mut output);
+                return Ok(output);
+            }
+            PacketType::ClCancel => {
+                let dropped = self.reasm.cancel(h.activity, h.seq_num);
+                log::info!(
+                    "controller cancelled RPC call activity {} seq_num {}{}; no cancel_ack sent",
+                    h.activity,
+                    h.seq_num,
+                    if dropped {
+                        ", partial request dropped"
+                    } else {
+                        ""
+                    }
+                );
+                return Ok(output);
+            }
+            PacketType::Ping | PacketType::Ack => {
+                log::debug!(
+                    "ignoring DCE-RPC {:?} for activity {} seq_num {}",
+                    h.ptype,
+                    h.activity,
+                    h.seq_num
+                );
+                return Ok(output);
+            }
+            _ => {
+                log::warn!(
+                    "dropping DCE-RPC packet type {:?}, only Request/Response handled",
+                    h.ptype
+                );
+                return Ok(output);
+            }
+        }
+
         if h.ptype == PacketType::Response {
+            let body = &buf[RpcHeader::LEN..];
+            if h.is_fragment() {
+                log::warn!(
+                    "dropping fragmented DCE-RPC Response (frag_num {}): the controller's \
+                     answers to our own calls are expected in one datagram",
+                    h.frag_num
+                );
+                return Ok(output);
+            }
             // The controller answering our ApplicationReady call.
             let (n, _blocks) = NdrResponse::parse(body, h.drep)?;
             let actions = self.ar.on(
@@ -259,28 +323,85 @@ impl Cm {
             self.apply(actions, None, false, &mut output);
             return Ok(output);
         }
-        if h.ptype != PacketType::Request {
-            log::warn!(
-                "dropping DCE-RPC packet type {:?}, only Request/Response handled",
-                h.ptype
-            );
-            return Ok(output);
-        }
 
         if h.interface != PNIO_DEVICE_INTERFACE {
             return Err(RpcError::BadInterface(h.interface));
         }
 
         let cache_key = (h.activity, h.seq_num);
-        if let Some(bytes) = self.cache_lookup(&cache_key) {
+        if let Some(pdus) = self.cache_lookup(&cache_key) {
+            if h.is_fragment() && !h.is_last_fragment() {
+                // A late copy of a fragment of a call already answered: acknowledge it
+                // again (if asked); only the last fragment re-triggers the response.
+                log::debug!(
+                    "fragment {} of answered call activity {} seq_num {} received again",
+                    h.frag_num,
+                    h.activity,
+                    h.seq_num
+                );
+                if h.wants_fack() {
+                    self.push_fack(&h, h.frag_num, from, &mut output);
+                }
+                return Ok(output);
+            }
             log::debug!(
                 "cache hit for activity {} seq_num {}: resending cached response",
                 h.activity,
                 h.seq_num
             );
-            output.send.push(Outgoing { bytes, to: from });
+            output
+                .send
+                .extend(pdus.into_iter().map(|bytes| Outgoing { bytes, to: from }));
             return Ok(output);
         }
+
+        let reassembled;
+        let body = if h.is_fragment() {
+            let frag = h.fragment_body(buf)?;
+            log::debug!(
+                "RPC request fragment from {from}: activity {} seq_num {} opnum {} frag_num {} \
+                 last {} len {} fack requested {}",
+                h.activity,
+                h.seq_num,
+                h.opnum,
+                h.frag_num,
+                h.is_last_fragment(),
+                frag.len(),
+                h.wants_fack()
+            );
+            match self.reasm.accept(&h, frag, now) {
+                FragOutcome::Pending { fack } => {
+                    if let Some(n) = fack {
+                        self.push_fack(&h, n, from, &mut output);
+                    }
+                    return Ok(output);
+                }
+                FragOutcome::Dropped { reason } => {
+                    log::warn!(
+                        "dropping fragment {} of RPC call activity {} seq_num {}: {reason}",
+                        h.frag_num,
+                        h.activity,
+                        h.seq_num
+                    );
+                    return Ok(output);
+                }
+                FragOutcome::Complete { body, fragments } => {
+                    log::debug!(
+                        "RPC request reassembled: activity {} seq_num {} opnum {}, \
+                         {fragments} fragments, {} bytes",
+                        h.activity,
+                        h.seq_num,
+                        h.opnum,
+                        body.len()
+                    );
+                    reassembled = body;
+                    &reassembled[..]
+                }
+            }
+        } else {
+            self.reasm.note_request(h.activity, h.seq_num);
+            &buf[RpcHeader::LEN..]
+        };
 
         let (req, blocks) = NdrRequest::parse(body, h.drep)?;
 
@@ -400,6 +521,7 @@ impl Cm {
     /// resulting retry call or notification.
     pub fn tick(&mut self, now: Instant) -> CmOutput {
         let mut output = CmOutput::default();
+        self.reasm.expire(now);
         let actions = self.ar.on(Event::Tick, now);
         self.apply(actions, None, false, &mut output);
         output
@@ -430,12 +552,22 @@ impl Cm {
             match action {
                 Action::Respond { status, blocks } => match &resp_ctx {
                     Some((ctx, cache_key)) => {
-                        let pdu = build_response_pdu(ctx, status, blocks);
-                        self.cache_insert(*cache_key, pdu.clone());
-                        output.send.push(Outgoing {
-                            bytes: pdu,
+                        let pdus = build_response_pdus(ctx, status, blocks);
+                        if pdus.len() > 1 {
+                            log::debug!(
+                                "RPC response for activity {} seq_num {} sent in {} fragments, \
+                                 {} bytes",
+                                ctx.activity,
+                                ctx.seq_num,
+                                pdus.len(),
+                                pdus.iter().map(|p| p.len() - RpcHeader::LEN).sum::<usize>()
+                            );
+                        }
+                        self.cache_insert(*cache_key, pdus.clone());
+                        output.send.extend(pdus.into_iter().map(|bytes| Outgoing {
+                            bytes,
                             to: ctx.from,
-                        });
+                        }));
                     }
                     None => {
                         log::warn!("Respond action with no request context; dropping");
@@ -522,25 +654,109 @@ impl Cm {
         }
     }
 
-    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<Vec<u8>> {
+    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<Vec<Vec<u8>>> {
         self.cache
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, pdu)| pdu.clone())
+            .map(|(_, pdus)| pdus.clone())
     }
 
-    fn cache_insert(&mut self, key: (Uuid, u32), pdu: Vec<u8>) {
+    fn cache_insert(&mut self, key: (Uuid, u32), pdus: Vec<Vec<u8>>) {
         if self.cache.len() >= CACHE_CAPACITY {
             self.cache.pop_front();
         }
-        self.cache.push_back((key, pdu));
+        self.cache.push_back((key, pdus));
+    }
+
+    /// Queue a `fack` for the request fragment `h`, acknowledging `frag_num`.
+    fn push_fack(&self, h: &RpcHeader, frag_num: u16, to: SocketAddr, output: &mut CmOutput) {
+        log::debug!(
+            "RPC fack sent to {to}: activity {} seq_num {} frag_num {:#06x} serial {}",
+            h.activity,
+            h.seq_num,
+            frag_num,
+            h.serial()
+        );
+        output.send.push(Outgoing {
+            bytes: fack_pdu(h, frag_num),
+            to,
+        });
+    }
+
+    /// A `fack` from the controller for one of our fragmented responses: resend the
+    /// fragments after the highest one it reports holding in order (all of them for
+    /// `0xFFFF`). A fack for an unknown call, an unfragmented response, or one that
+    /// reports everything received changes nothing.
+    fn on_fack(&self, h: &RpcHeader, body: &[u8], from: SocketAddr, output: &mut CmOutput) {
+        match FackBody::parse(body, h.drep) {
+            Some(b) => log::debug!(
+                "fack from {from}: activity {} seq_num {} frag_num {:#06x}, body vers {} \
+                 window {} max_tsdu {} max_frag_size {} serial {} selack_len {}",
+                h.activity,
+                h.seq_num,
+                h.frag_num,
+                b.vers,
+                b.window_size,
+                b.max_tsdu,
+                b.max_frag_size,
+                b.serial_num,
+                b.selack_len
+            ),
+            None => log::debug!(
+                "fack from {from}: activity {} seq_num {} frag_num {:#06x}, no body",
+                h.activity,
+                h.seq_num,
+                h.frag_num
+            ),
+        }
+        let Some((_, pdus)) = self
+            .cache
+            .iter()
+            .find(|(k, _)| *k == (h.activity, h.seq_num))
+        else {
+            log::debug!(
+                "fack from {from} for unknown call activity {} seq_num {} ignored",
+                h.activity,
+                h.seq_num
+            );
+            return;
+        };
+        let resend_from = if h.frag_num == FACK_NONE {
+            0
+        } else {
+            usize::from(h.frag_num) + 1
+        };
+        if pdus.len() <= 1 || resend_from >= pdus.len() {
+            log::debug!(
+                "fack from {from} for activity {} seq_num {} frag_num {:#06x}: nothing to resend",
+                h.activity,
+                h.seq_num,
+                h.frag_num
+            );
+            return;
+        }
+        log::debug!(
+            "fack from {from} for activity {} seq_num {} frag_num {:#06x}: resending response \
+             fragments {resend_from}..{}",
+            h.activity,
+            h.seq_num,
+            h.frag_num,
+            pdus.len()
+        );
+        output
+            .send
+            .extend(pdus[resend_from..].iter().map(|bytes| Outgoing {
+                bytes: bytes.clone(),
+                to: from,
+            }));
     }
 }
 
-/// Build the Response PDU for a request's [`Action::Respond`]: an OK status echoes the
+/// Build the Response PDU(s) for a request's [`Action::Respond`]: an OK status echoes the
 /// blocks, any other status answers with no blocks (the NDR header still carries the
-/// request's `args_max` in `max_count`, matching p-net's convention).
-fn build_response_pdu(ctx: &RespondCtx, status: PnioStatus, blocks: Vec<u8>) -> Vec<u8> {
+/// request's `args_max` in `max_count`, matching p-net's convention). One PDU when the
+/// body fits a 1464-byte datagram, otherwise its fragments (see `rpc::frag`).
+fn build_response_pdus(ctx: &RespondCtx, status: PnioStatus, blocks: Vec<u8>) -> Vec<Vec<u8>> {
     let out_blocks = if status.is_ok() { blocks } else { Vec::new() };
     let header = RpcHeader {
         ptype: PacketType::Response,
@@ -557,7 +773,7 @@ fn build_response_pdu(ctx: &RespondCtx, status: PnioStatus, blocks: Vec<u8>) -> 
         opnum: ctx.opnum,
         ihint: 0xffff,
         ahint: 0xffff,
-        frag_len: (NdrResponse::LEN + out_blocks.len()) as u16,
+        frag_len: 0, // set per PDU by `fragment_pdus`
         frag_num: 0,
         auth_proto: 0,
         serial_lo: 0,
@@ -567,11 +783,10 @@ fn build_response_pdu(ctx: &RespondCtx, status: PnioStatus, blocks: Vec<u8>) -> 
     } else {
         NdrResponse::error(status.to_u32(), ctx.args_max)
     };
-    let mut pdu = Vec::with_capacity(RpcHeader::LEN + NdrResponse::LEN + out_blocks.len());
-    header.write(&mut pdu);
-    ndr.write(&mut pdu, Drep::BIG);
-    pdu.extend_from_slice(&out_blocks);
-    pdu
+    let mut body = Vec::with_capacity(NdrResponse::LEN + out_blocks.len());
+    ndr.write(&mut body, Drep::BIG);
+    body.extend_from_slice(&out_blocks);
+    fragment_pdus(&header, &body)
 }
 
 #[cfg(test)]
@@ -821,6 +1036,281 @@ mod tests {
             u32::from_be_bytes(o.send[1].bytes[64..68].try_into().unwrap()),
             1
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // DCE-RPC fragmentation: a controller that fragments its requests (e.g. the
+    // Connect of a device with about 30 submodules) and long responses.
+    // -----------------------------------------------------------------------
+
+    fn fragment(pdu: &[u8], sizes: &[usize], no_fack: bool) -> Vec<Vec<u8>> {
+        crate::testutil::fragment_request(pdu, sizes, no_fack)
+    }
+
+    /// Asserts `o` is exactly one fack for `req` acknowledging `frag_num`, sent to `to`.
+    fn assert_fack(o: &CmOutput, req: &[u8], frag_num: u16, to: SocketAddr) {
+        assert_eq!(o.send.len(), 1, "one fack expected");
+        assert_eq!(o.send[0].to, to);
+        let rh = RpcHeader::parse(req).unwrap();
+        let h = RpcHeader::parse(&o.send[0].bytes).unwrap();
+        assert_eq!(h.ptype, PacketType::Fack);
+        assert_eq!(
+            (h.activity, h.seq_num, h.frag_num),
+            (rh.activity, rh.seq_num, frag_num)
+        );
+        assert_eq!(h.serial(), rh.serial());
+        assert!(o.notify.is_empty());
+    }
+
+    #[test]
+    fn connect_in_two_fragments_is_facked_then_answered_byte_exact() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[300], false);
+        assert_eq!(frags.len(), 2);
+        let o = cm.handle_datagram(&frags[0], cpu(), now).unwrap();
+        assert_fack(&o, &frags[0], 0, cpu());
+        assert_eq!(cm.state(), ArState::Idle);
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        // The reassembled Connect is answered exactly like the unfragmented capture.
+        assert_eq!(o.send.len(), 1);
+        assert_eq!(o.send[0].bytes, pdu("connect_res"));
+        assert_eq!(o.notify, vec![(ArState::Connected, None)]);
+    }
+
+    #[test]
+    fn connect_in_three_fragments_without_fack_requests_sends_no_fack() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[200, 200], true);
+        assert_eq!(frags.len(), 3);
+        assert!(cm
+            .handle_datagram(&frags[0], cpu(), now)
+            .unwrap()
+            .send
+            .is_empty());
+        assert!(cm
+            .handle_datagram(&frags[1], cpu(), now)
+            .unwrap()
+            .send
+            .is_empty());
+        let o = cm.handle_datagram(&frags[2], cpu(), now).unwrap();
+        assert_eq!(o.send[0].bytes, pdu("connect_res"));
+        assert_eq!(cm.state(), ArState::Connected);
+    }
+
+    #[test]
+    fn out_of_order_and_duplicate_fragments_are_facked_and_still_reassemble() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[200, 200], false);
+        assert_fack(
+            &cm.handle_datagram(&frags[0], cpu(), now).unwrap(),
+            &frags[0],
+            0,
+            cpu(),
+        );
+        // Fragment 2 (last) before 1: not used, fack 0 so fragment 1 is resent.
+        assert_fack(
+            &cm.handle_datagram(&frags[2], cpu(), now).unwrap(),
+            &frags[2],
+            0,
+            cpu(),
+        );
+        assert_eq!(cm.state(), ArState::Idle);
+        assert_fack(
+            &cm.handle_datagram(&frags[1], cpu(), now).unwrap(),
+            &frags[1],
+            1,
+            cpu(),
+        );
+        // Fragment 0 again: acknowledged again with the highest in-order fragment.
+        assert_fack(
+            &cm.handle_datagram(&frags[0], cpu(), now).unwrap(),
+            &frags[0],
+            1,
+            cpu(),
+        );
+        let o = cm.handle_datagram(&frags[2], cpu(), now).unwrap();
+        assert_eq!(o.send[0].bytes, pdu("connect_res"));
+        assert_eq!(cm.state(), ArState::Connected);
+    }
+
+    #[test]
+    fn fragments_retransmitted_after_the_answer_get_fack_or_cached_response() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[300], false);
+        cm.handle_datagram(&frags[0], cpu(), now).unwrap();
+        let first = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        // The whole request again: fragment 0 is acknowledged (not re-reassembled),
+        // the last fragment gets the cached response, and the AR is not touched.
+        assert_fack(
+            &cm.handle_datagram(&frags[0], cpu(), now).unwrap(),
+            &frags[0],
+            0,
+            cpu(),
+        );
+        let again = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(again.send, first.send);
+        assert!(again.notify.is_empty());
+        assert_eq!(cm.state(), ArState::Connected);
+        // An unfragmented copy of the same call gets the same cached response too.
+        let again = cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        assert_eq!(again.send, first.send);
+    }
+
+    #[test]
+    fn cancel_drops_the_partial_request_and_fack_ping_ack_change_nothing() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[300], false);
+        cm.handle_datagram(&frags[0], cpu(), now).unwrap();
+
+        let control = |ptype: PacketType| {
+            let mut h = RpcHeader::parse(&frags[0]).unwrap();
+            h.ptype = ptype;
+            h.flags1 = 0;
+            h.frag_num = 0;
+            h.frag_len = 0;
+            let mut b = Vec::new();
+            h.write(&mut b);
+            b
+        };
+        for ptype in [PacketType::Fack, PacketType::Ping, PacketType::Ack] {
+            let o = cm.handle_datagram(&control(ptype), cpu(), now).unwrap();
+            assert_eq!(o, CmOutput::default(), "{ptype:?}");
+        }
+        // The reassembly survived those: the last fragment completes it...
+        let mut probe = cm_clone_by_replay(&frags[..1], now);
+        let o = probe.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(o.notify, vec![(ArState::Connected, None)]);
+        // ...whereas after a cancel it no longer has fragment 0: fack 0xFFFF, no AR.
+        let o = cm
+            .handle_datagram(&control(PacketType::ClCancel), cpu(), now)
+            .unwrap();
+        assert_eq!(o, CmOutput::default());
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_fack(&o, &frags[1], 0xffff, cpu());
+        assert_eq!(cm.state(), ArState::Idle);
+    }
+
+    /// A fresh `Cm` fed `pdus` (to probe state without disturbing the original).
+    fn cm_clone_by_replay(pdus: &[Vec<u8>], now: Instant) -> Cm {
+        let mut cm = cm();
+        for p in pdus {
+            cm.handle_datagram(p, cpu(), now).unwrap();
+        }
+        cm
+    }
+
+    #[test]
+    fn a_partial_request_times_out_on_tick() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[300], false);
+        cm.handle_datagram(&frags[0], cpu(), now).unwrap();
+        let later = now + crate::rpc::frag::REASSEMBLY_TIMEOUT;
+        cm.tick(later);
+        let o = cm.handle_datagram(&frags[1], cpu(), later).unwrap();
+        assert_fack(&o, &frags[1], 0xffff, cpu());
+        assert_eq!(cm.state(), ArState::Idle);
+    }
+
+    /// The golden Write with its first nested record (I&M-unrelated, 76 bytes with
+    /// data) repeated `n` times inside the MultipleWrite: a request and a response
+    /// (one 64-byte IODWriteResHeader per record) that both exceed one datagram.
+    fn big_write_req(n: usize) -> Vec<u8> {
+        let g = pdu("write_req");
+        let outer = 80 + 20; // RPC header + NDR
+        let data = outer + 64; // outer IODWriteReqHeader
+        let nested = g[data..data + 76].to_vec();
+        let mut blocks = g[outer..data].to_vec();
+        blocks[36..40].copy_from_slice(&((76 * n) as u32).to_be_bytes());
+        for _ in 0..n {
+            blocks.extend_from_slice(&nested);
+        }
+        let mut p = g[..outer].to_vec();
+        p[84..88].copy_from_slice(&(blocks.len() as u32).to_le_bytes()); // args_len
+        p[96..100].copy_from_slice(&(blocks.len() as u32).to_le_bytes()); // actual_count
+        p[74..76].copy_from_slice(&((20 + blocks.len()) as u16).to_le_bytes()); // frag_len
+        p.extend_from_slice(&blocks);
+        p
+    }
+
+    #[test]
+    fn a_long_write_is_reassembled_and_its_response_fragmented() {
+        use crate::rpc::frag::MUST_RECV_FRAG_SIZE;
+        let mut cm = cm();
+        let now = Instant::now();
+        cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        let req = big_write_req(25);
+        assert!(req.len() > MUST_RECV_FRAG_SIZE);
+        let frags = fragment(&req, &[1384], false);
+        assert_fack(
+            &cm.handle_datagram(&frags[0], cpu(), now).unwrap(),
+            &frags[0],
+            0,
+            cpu(),
+        );
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        // 26 records x 64 bytes + NDR 20 = 1684 bytes: two fragments.
+        assert_eq!(o.send.len(), 2);
+        let mut body = Vec::new();
+        for (i, out) in o.send.iter().enumerate() {
+            assert!(out.bytes.len() <= MUST_RECV_FRAG_SIZE);
+            let h = RpcHeader::parse(&out.bytes).unwrap();
+            assert_eq!(
+                (h.ptype, h.frag_num, h.is_fragment()),
+                (PacketType::Response, i as u16, true)
+            );
+            assert_eq!(h.is_last_fragment(), i == 1);
+            body.extend_from_slice(h.fragment_body(&out.bytes).unwrap());
+        }
+        let (n, blocks) = NdrResponse::parse(&body, Drep::BIG).unwrap();
+        assert!(PnioStatus(n.status).is_ok());
+        assert_eq!(blocks.len(), 26 * 64);
+
+        // The controller's fack after the last fragment says which ones it holds.
+        let fack = |frag_num: u16| {
+            let mut h = RpcHeader::parse(&req).unwrap();
+            h.ptype = PacketType::Fack;
+            h.flags1 = 0;
+            h.frag_num = frag_num;
+            h.frag_len = 0;
+            let mut b = Vec::new();
+            h.write(&mut b);
+            b
+        };
+        let o = cm.handle_datagram(&fack(1), cpu(), now).unwrap();
+        assert!(o.send.is_empty(), "everything received: nothing to resend");
+        let o = cm.handle_datagram(&fack(0), cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 1);
+        assert_eq!(RpcHeader::parse(&o.send[0].bytes).unwrap().frag_num, 1);
+        let o = cm.handle_datagram(&fack(0xffff), cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 2);
+        assert_eq!(cm.state(), ArState::Connected);
+        // A retransmitted last fragment gets every response fragment again.
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 2);
+    }
+
+    #[test]
+    fn inconsistent_fragment_fields_are_an_error() {
+        let mut cm = cm();
+        let mut bad = pdu("connect_req");
+        bad[76] = 1; // frag_num 1 without the FRAG flag
+        assert!(matches!(
+            cm.handle_datagram(&bad, cpu(), Instant::now()),
+            Err(RpcError::Fragmented { frag_num: 1, .. })
+        ));
+        // A fragment whose frag_len overruns the datagram.
+        let mut frags = fragment(&pdu("connect_req"), &[300], false);
+        frags[0].truncate(200);
+        assert!(matches!(
+            cm.handle_datagram(&frags[0], cpu(), Instant::now()),
+            Err(RpcError::TooShort { .. })
+        ));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! DCE-RPC v4 connectionless (CL) codec used by PROFINET IO (UDP port 34964).
 
+pub(crate) mod frag;
 pub mod header;
 pub mod ndr;
 pub mod transport;
@@ -37,8 +38,10 @@ pub enum RpcError {
     /// `ptype` is not one this crate handles (Request/Response).
     #[error("unsupported DCE-RPC packet type {0}")]
     UnsupportedPtype(u8),
-    /// The PDU declares fragmentation, which this crate does not support.
-    #[error("fragmented DCE-RPC PDU not supported (frag_num {frag_num}, flags1 {flags1:#04x})")]
+    /// A Request/Response PDU has inconsistent fragment fields: a non-zero `frag_num`
+    /// without the FRAG flag. (Before fragment reassembly existed, every fragment was
+    /// rejected with this error; fragments themselves are now accepted.)
+    #[error("inconsistent DCE-RPC fragment fields (frag_num {frag_num}, flags1 {flags1:#04x})")]
     Fragmented {
         /// The PDU's `frag_num` field.
         frag_num: u16,
