@@ -89,12 +89,27 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
 - **RPC fragmentation** (multi-fragment DCE-RPC requests/responses) — implemented after a
   controller fragmented its Connect request for a device with about 30 submodules (flags1
   `0x24`, fack requested): request reassembly + `fack` (`rpc::frag`, `Cm`), fragmented
-  responses above 1384 body bytes. Unit-tested only; still open: validation against that
-  controller; `ping` is not answered (`working`/`nocall`), `cancel` is not acknowledged
-  (`cancel_ack`), a fragmented *Response* to our own ApplicationReady call is dropped, an
-  oversized request (> 72 KiB) is dropped without a PNIO error response, and our fragmented
-  responses are blasted without a retransmission timer (a lost last fragment is recovered
-  by the controller retransmitting its request, answered from the cache).
+  responses above 1384 body bytes. ✅ **Request path validated on hardware**: an S7-1500 R/H
+  redundant controller pair sends the Connect of a 29-submodule device as two fragments
+  (1384 + 447 bytes), the first requesting a fack; our fack (body version 0) was accepted at
+  the first attempt and the AR held hours of cyclic exchange at 2 ms. Hardened after review:
+  cached responses resent only to the requester's IP address, reassembly eviction per source
+  address, a late fragment of an answered call facked with the request's last fragment, a
+  new serial number on every resent response fragment. Still open:
+  - **unproven**: a fragmented *response* from this device has never been seen by a real
+    controller (unit-tested only), nor has a controller's `fack` for one;
+  - `ping` is not answered (`working`/`nocall`) and `cancel` is not acknowledged
+    (`cancel_ack`);
+  - our fragmented responses are blasted without a retransmission timer (a lost last
+    fragment is recovered by the controller retransmitting its request, answered from the
+    cache, with fresh serial numbers);
+  - an oversized request (> 72 KiB or > 1152 fragments) is dropped without a `reject` PDU or
+    a PNIO error response;
+  - a fragmented *Response* to our own ApplicationReady call is dropped (the controller's
+    answers to it are expected in one datagram);
+  - eviction per source address is no protection against a host that spoofs the
+    controller's address, or that knows its activity UUID and sends a newer `seq_num` or a
+    `cancel`: connectionless DCE-RPC has no authentication.
 - **Response to our ApplicationReady call not matched on `seq_num`**: `Cm` feeds the AR
   machine only a Response that carries our activity UUID and comes from the controller's IP
   address while a call of ours is outstanding, and reads its body from `frag_len`; it does

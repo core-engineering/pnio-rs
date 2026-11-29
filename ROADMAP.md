@@ -58,6 +58,12 @@ not from captures: [`docs/pdev-golden-frames.md`](https://github.com/core-engine
   "invalid index" today.
 - **API clean-up before 1.0**: hide the internal modules from the documentation, trim the public
   surface.
+- **DCE-RPC connectionless, the rest**: `ping` reply (`working` / `nocall`), `cancel_ack`, a
+  retransmission timer for the device's own fragmented responses, a `reject` PDU for an
+  oversized request, fragmented Responses to the device's own ApplicationReady call.
+  Fragmented requests are implemented (unreleased) and **validated** against an S7-1500 R/H
+  redundant pair, which fragments the Connect of a device with 29 submodules; fragmented
+  responses are implemented but unit-tested only.
 
 ## Then — planned
 

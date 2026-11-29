@@ -114,7 +114,7 @@ TIA import and XSD validation steps).
 |---|---|---|
 | L2 framing, `AF_PACKET` transport, BPF filters, mock | `eth` | ✅ |
 | DCP Identify (name / all), Set‑IP | `dcp` | ✅ — Set‑name, Signal, Reset‑to‑factory: see Limitations |
-| DCE‑RPC CL codec, UDP transport, fragmentation (reassembly, fack) | `rpc` | ✅ — fragmentation unit‑tested only |
+| DCE‑RPC CL codec, UDP transport, fragmentation (reassembly, fack) | `rpc` | ✅ — fragmented requests HIL; fragmented responses unit‑tested only |
 | AR state machine, records, reconnect | `cm` | ✅ HIL |
 | Cyclic exchange, watchdog, RT thread | `rt` | ✅ HIL — 500 µs / 1 ms, 0 missed ticks |
 | Alarm channel (RTA, retries, ERR‑RTA) | `alarm` | ✅ HIL — byte‑exact vs a p‑net capture |
@@ -138,6 +138,11 @@ application samples, controller‑side abort detected in 0.65 ms on device stop.
 - **I&M1‑3 writes were never issued by TIA V21** to this device (GSDML `PNIO_Version="V2.3"`);
   the write path is unit‑tested only.
 - **RT class 1 only**: no IRT, no MRP, no LLDP/PTP topology (the V2.31+ GSDML profile).
+- **DCE‑RPC fragmentation, partial**: fragmented requests are reassembled and facked (seen
+  on a real controller); fragmented responses are sent but were never exercised by one. No
+  `ping` reply, no `cancel_ack`, no retransmission timer for our own fragments, no `reject`
+  PDU for an oversized request, and a fragmented Response to the device's own
+  ApplicationReady call is dropped.
 - **Linux only**, single AR, development Vendor ID — **not PI‑certified**.
 
 ## Architecture

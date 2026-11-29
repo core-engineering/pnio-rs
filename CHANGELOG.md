@@ -9,16 +9,22 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 ### Added
 
 - `rpc` / `cm`: DCE-RPC connectionless fragmentation. Fragmented requests (any opnum) are
-  reassembled per `(activity, seq_num)` before the usual handling: in-order fragments only,
-  duplicates acknowledged again and not appended, a gap acknowledged with the highest
-  in-order fragment so the sender resends; at most 4 calls in reassembly, 72 KiB per call,
-  dropped after 8 s without a fragment, on a newer sequence number of the same activity, or
-  on a `cancel`. Every fragment that requests it (no `NO_FACK`), except the last, is answered
-  with a `fack` PDU (body version 0). A response body longer than one 1464-byte datagram is
-  sent fragmented, and a `fack` from the controller resends the fragments it reports
-  missing. Triggered in practice by a controller that fragments its Connect request, e.g.
-  for a device with about 30 submodules. Unit-tested; not yet exercised against a
-  controller.
+  reassembled per source address, activity and sequence number before the usual handling:
+  in-order fragments only, duplicates acknowledged again and not appended, a gap
+  acknowledged with the highest in-order fragment so the sender resends; at most 4 calls in
+  reassembly, 72 KiB and 1152 fragments per call, dropped after 8 s without a fragment, on a
+  newer sequence number of the same activity, or on a `cancel`. Every fragment that
+  requests it (no `NO_FACK`), except the last, is answered with a `fack` PDU (body version
+  0); a late fragment of a call already answered is acknowledged with the request's last
+  fragment. A response body longer than one 1464-byte datagram is sent fragmented, and a
+  `fack` from the requester resends the fragments it reports missing, each resent fragment
+  with a new serial number.
+  Exercised against a real controller: an S7-1500 R/H redundant controller pair sends the
+  Connect request of a device with 29 submodules as two fragments (1384 + 447 bytes, 1831
+  bytes reassembled, the first one requesting a `fack`); the `fack` was accepted at the
+  first attempt, the AR reached data exchange within one second and held for hours of
+  cyclic exchange at 2 ms. A fragmented *response* sent by this device has not been seen
+  with a real controller: that path is unit-tested only.
 - `RpcHeader::is_fragment`, `is_last_fragment`, `wants_fack`, `serial`, `fragment_body`.
 
 ### Changed
@@ -29,6 +35,28 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 - `Cm::handle_datagram` no longer warns about `fack`, `ping` and `ack` PDUs (logged at
   `debug`; `ping` and `ack` are ignored) and logs a controller `cancel` at `info`.
 - MSRV raised from 1.74 to 1.77: `thiserror` 2.0.21 requires rustc 1.77.
+
+### Fixed
+
+- `Cm`: the body of a Response PDU (the controller's answer to the ApplicationReady call)
+  is its `frag_len` bytes after the header, no longer everything that follows it; a
+  `frag_len` past the end of the datagram is an error.
+
+### Security
+
+- `Cm`: a cached response is resent (on a retransmitted request or a `fack`) only to a
+  datagram from the requester's IP address; any other is ignored. Otherwise a small spoofed
+  `fack` or request copy naming a cached call would make the device send the whole
+  response, up to many 1464-byte fragments, to any host, every time (in 0.1.0, a request
+  copy from any host got the cached one-datagram response).
+- `rpc` reassembly: when all slots are taken, a new call evicts the oldest call of its own
+  source address, and the oldest of all only if its source holds none, so a host opening
+  many calls cannot push out the controller's call in progress. A host that spoofs the
+  controller's address can still interfere: the protocol has no authentication.
+- `Cm`: a Response PDU reaches the AR state machine only if a call of the device is
+  outstanding, the Response carries the device's activity UUID and it comes from the
+  relation's controller IP address (in 0.1.0, any Response datagram was taken as the
+  answer to the ApplicationReady call). Its sequence number is not checked yet.
 
 ## [0.1.0] — 2026-08-31
 
