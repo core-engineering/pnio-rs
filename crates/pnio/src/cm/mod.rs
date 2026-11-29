@@ -96,9 +96,19 @@ pub const RPC_ARGS_MAX: u32 = 1340;
 /// response) kept for retransmission, FIFO eviction.
 const CACHE_CAPACITY: usize = 4;
 
-/// A cached response: the call's `(activity, seq_num)` and the PDUs sent for it (one,
-/// or every fragment).
-type CachedResponse = ((Uuid, u32), Vec<Vec<u8>>);
+/// A cached response: the call's `(activity, seq_num)`, the PDUs sent for it (one, or
+/// every fragment) and the address of the requester they were sent to.
+///
+/// The cached PDUs are resent (on a retransmitted request, or on a `fack` reporting
+/// missing fragments) only to a datagram from the requester's IP address: otherwise a
+/// small spoofed datagram naming a cached call would make this device send the whole
+/// response (up to many 1464-byte fragments) to any host, every time.
+#[derive(Debug)]
+struct CachedResponse {
+    key: (Uuid, u32),
+    requester: SocketAddr,
+    pdus: Vec<Vec<u8>>,
+}
 
 /// One outgoing RPC datagram: the raw bytes to send and the address to send them to.
 #[derive(Debug, Clone, PartialEq)]
@@ -330,7 +340,16 @@ impl Cm {
         }
 
         let cache_key = (h.activity, h.seq_num);
-        if let Some(pdus) = self.cache_lookup(&cache_key) {
+        if let Some((requester, pdus)) = self.cache_lookup(&cache_key) {
+            if requester.ip() != from.ip() {
+                log::debug!(
+                    "request from {from} names call activity {} seq_num {} answered to \
+                     {requester}: ignored",
+                    h.activity,
+                    h.seq_num
+                );
+                return Ok(output);
+            }
             if h.is_fragment() && !h.is_last_fragment() {
                 // A late copy of a fragment of a call already answered: acknowledge it
                 // again (if asked); only the last fragment re-triggers the response.
@@ -564,7 +583,7 @@ impl Cm {
                                 pdus.iter().map(|p| p.len() - RpcHeader::LEN).sum::<usize>()
                             );
                         }
-                        self.cache_insert(*cache_key, pdus.clone());
+                        self.cache_insert(*cache_key, ctx.from, pdus.clone());
                         output.send.extend(pdus.into_iter().map(|bytes| Outgoing {
                             bytes,
                             to: ctx.from,
@@ -655,18 +674,23 @@ impl Cm {
         }
     }
 
-    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<Vec<Vec<u8>>> {
+    /// The requester's address and the PDUs cached for the call `key`.
+    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<(SocketAddr, Vec<Vec<u8>>)> {
         self.cache
             .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, pdus)| pdus.clone())
+            .find(|c| c.key == *key)
+            .map(|c| (c.requester, c.pdus.clone()))
     }
 
-    fn cache_insert(&mut self, key: (Uuid, u32), pdus: Vec<Vec<u8>>) {
+    fn cache_insert(&mut self, key: (Uuid, u32), requester: SocketAddr, pdus: Vec<Vec<u8>>) {
         if self.cache.len() >= CACHE_CAPACITY {
             self.cache.pop_front();
         }
-        self.cache.push_back((key, pdus));
+        self.cache.push_back(CachedResponse {
+            key,
+            requester,
+            pdus,
+        });
     }
 
     /// Queue a `fack` for the request fragment `h`, acknowledging `frag_num`.
@@ -687,7 +711,8 @@ impl Cm {
     /// A `fack` from the controller for one of our fragmented responses: resend the
     /// fragments after the highest one it reports holding in order (all of them for
     /// `0xFFFF`). A fack for an unknown call, an unfragmented response, or one that
-    /// reports everything received changes nothing.
+    /// reports everything received changes nothing; so does a fack from any IP address
+    /// other than the requester's (see [`CachedResponse`]).
     fn on_fack(&self, h: &RpcHeader, body: &[u8], from: SocketAddr, output: &mut CmOutput) {
         match FackBody::parse(body, h.drep) {
             Some(b) => log::debug!(
@@ -710,10 +735,9 @@ impl Cm {
                 h.frag_num
             ),
         }
-        let Some((_, pdus)) = self
-            .cache
-            .iter()
-            .find(|(k, _)| *k == (h.activity, h.seq_num))
+        let Some(CachedResponse {
+            requester, pdus, ..
+        }) = self.cache.iter().find(|c| c.key == (h.activity, h.seq_num))
         else {
             log::debug!(
                 "fack from {from} for unknown call activity {} seq_num {} ignored",
@@ -722,6 +746,15 @@ impl Cm {
             );
             return;
         };
+        if requester.ip() != from.ip() {
+            log::debug!(
+                "fack from {from} for call activity {} seq_num {} answered to {requester}: \
+                 ignored",
+                h.activity,
+                h.seq_num
+            );
+            return;
+        }
         let resend_from = if h.frag_num == FACK_NONE {
             0
         } else {
@@ -1294,6 +1327,83 @@ mod tests {
         // A retransmitted last fragment gets every response fragment again.
         let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
         assert_eq!(o.send.len(), 2);
+    }
+
+    /// Another host on the same subnet (address already used by `stray_connect_...`).
+    fn other_host() -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 16, 2, 77)), 40000)
+    }
+
+    /// A body-less `fack` for the call of `req`, acknowledging `frag_num`.
+    fn fack_for(req: &[u8], frag_num: u16) -> Vec<u8> {
+        let mut h = RpcHeader::parse(req).unwrap();
+        h.ptype = PacketType::Fack;
+        h.flags1 = 0;
+        h.frag_num = frag_num;
+        h.frag_len = 0;
+        let mut b = Vec::new();
+        h.write(&mut b);
+        b
+    }
+
+    /// A `Cm` with an AR whose last call was a long Write answered in two fragments.
+    fn cm_with_a_fragmented_response(now: Instant) -> (Cm, Vec<u8>, CmOutput) {
+        let mut cm = cm();
+        cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        let req = big_write_req(25);
+        let frags = fragment(&req, &[1384], false);
+        cm.handle_datagram(&frags[0], cpu(), now).unwrap();
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 2);
+        (cm, req, o)
+    }
+
+    #[test]
+    fn a_fack_from_another_host_resends_nothing() {
+        let now = Instant::now();
+        let (mut cm, req, first) = cm_with_a_fragmented_response(now);
+        for _ in 0..3 {
+            let o = cm
+                .handle_datagram(&fack_for(&req, 0xffff), other_host(), now)
+                .unwrap();
+            assert_eq!(o, CmOutput::default());
+        }
+        // From the requester, the missing fragments are resent to it.
+        let o = cm.handle_datagram(&fack_for(&req, 0), cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 1);
+        assert_eq!(o.send[0].to, cpu());
+        assert_eq!(
+            o.send[0].bytes[RpcHeader::LEN..],
+            first.send[1].bytes[RpcHeader::LEN..]
+        );
+        assert_eq!(RpcHeader::parse(&o.send[0].bytes).unwrap().frag_num, 1);
+    }
+
+    #[test]
+    fn a_retransmitted_request_from_another_host_gets_no_cached_response() {
+        let now = Instant::now();
+        let (mut cm, req, first) = cm_with_a_fragmented_response(now);
+        let frags = fragment(&req, &[1384], false);
+        // The last fragment, or the whole request, replayed by another host.
+        for p in [&frags[1], &req] {
+            let o = cm.handle_datagram(p, other_host(), now).unwrap();
+            assert_eq!(o, CmOutput::default());
+        }
+        // An unfragmented response is not resent to another host either.
+        let mut cm2 = cm_clone_by_replay(&[pdu("connect_req")], now);
+        let o = cm2
+            .handle_datagram(&pdu("connect_req"), other_host(), now)
+            .unwrap();
+        assert_eq!(o, CmOutput::default());
+        // From the requester, the cached response is resent as before.
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 2);
+        assert!(o.send.iter().all(|s| s.to == cpu()));
+        assert_eq!(
+            o.send[0].bytes[RpcHeader::LEN..],
+            first.send[0].bytes[RpcHeader::LEN..]
+        );
+        assert_eq!(cm.state(), ArState::Connected);
     }
 
     #[test]
