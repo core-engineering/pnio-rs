@@ -114,7 +114,7 @@ TIA import and XSD validation steps).
 |---|---|---|
 | L2 framing, `AF_PACKET` transport, BPF filters, mock | `eth` | ✅ |
 | DCP Identify (name / all), Set‑IP | `dcp` | ✅ — Set‑name, Signal, Reset‑to‑factory: see Limitations |
-| DCE‑RPC CL codec, UDP transport, fragmentation (reassembly, fack) | `rpc` | ✅ — fragmented requests HIL with an earlier revision; fragmented responses unit‑tested only |
+| DCE‑RPC CL codec, UDP transport, fragmentation (reassembly, fack) | `rpc` | ✅ — fragmented requests HIL (R/H pair, 2 ms); fragmented responses and resends unit‑tested only |
 | AR state machine, records, reconnect | `cm` | ✅ HIL |
 | Cyclic exchange, watchdog, RT thread | `rt` | ✅ HIL — 500 µs / 1 ms, 0 missed ticks |
 | Alarm channel (RTA, retries, ERR‑RTA) | `alarm` | ✅ HIL — byte‑exact vs a p‑net capture |
@@ -139,10 +139,12 @@ application samples, controller‑side abort detected in 0.65 ms on device stop.
   the write path is unit‑tested only.
 - **RT class 1 only**: no IRT, no MRP, no LLDP/PTP topology (the V2.31+ GSDML profile).
 - **DCE‑RPC fragmentation, partial**: fragmented requests are reassembled and facked (run
-  on a real controller with an earlier revision only, see the changelog); fragmented
-  responses are sent but were never exercised by one. No `ping` reply, no `cancel_ack`, no
-  retransmission timer for our own fragments, no `reject` PDU for an oversized request, and
-  a fragmented Response to the device's own ApplicationReady call is dropped.
+  on a redundant controller pair, see the changelog); fragmented responses are sent but were
+  never exercised by a controller, and the resend paths (a `fack` or a retransmitted request
+  from the controller, a switchover of a redundant pair) were not triggered. No `ping`
+  reply, no `cancel_ack`, no retransmission timer for our own fragments, no `reject` PDU for
+  an oversized request, and a fragmented Response to the device's own ApplicationReady call
+  is dropped.
 - **Linux only**, single AR, development Vendor ID — **not PI‑certified**.
 
 ## Architecture

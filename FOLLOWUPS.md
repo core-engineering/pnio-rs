@@ -93,23 +93,28 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
   the requester's IP address, reassembly eviction per source address, a late fragment of an
   answered call facked with the request's last fragment, a new serial number on every
   resent response fragment, the ApplicationReady Response matched to our call.
-  Hardware status: validated with an earlier revision of this branch only, without the
-  fragment-count bound and without any of the hardening above, none of which has been run
-  on hardware yet. Observed with that revision: an S7-1500 R/H redundant controller pair
-  sends the Connect of a 29-submodule device as two fragments (1384 + 447 bytes, 1831
-  reassembled), the first requesting a fack; our fack (body version 0) was accepted at the
-  first attempt, the AR reached data exchange within the second, held over a 700 s run at
-  2 ms without a lost cycle, and re-established itself after device restarts. Still open:
+  ✅ **Hardware status (0.1.1)**: run against an S7-1500 R/H redundant controller pair, a
+  29-submodule device at 2 ms. Connect in two fragments (1384 + 447 bytes, 1831
+  reassembled), the first requesting a fack; one fack (body version 0) sent and accepted;
+  ApplicationReady Response from the Connect's IP address (another UDP port) accepted; data
+  exchange within the same second; a 900 s run with 447,431 cyclic frames sent, 447,427
+  accepted, no missed tick, no watchdog expiration, no link error, no Response or fack
+  ignored (no "ignored" debug line). An earlier revision also re-established the AR after
+  device restarts. Not triggered on hardware (paths not taken): a fack-driven resend, a
+  retransmitted request, hence the requester check, the per-source eviction, the fack
+  number of a late fragment and the resend serial numbers. Still open:
   - **unproven**: a fragmented *response* from this device has never been seen by a real
     controller (unit-tested only), nor has a controller's `fack` for one;
-  - **open assumption** of the two IP-address gates (cached response resent only to the
-    requester's IP address, ApplicationReady Response accepted only from the controller's
-    IP address): a redundant controller pair has two CPU addresses and a system address,
-    and no capture shows yet that it sends its Connect, its facks / retransmissions and its
-    ApplicationReady Response from the same IP address. A run of the final revision settles
-    it from the `debug` log (`Cm` logs the source of the Connect that sets the controller
-    address, of every Response accepted or ignored, of every fack and cache hit, with the
-    stored requester or controller address);
+  - **IP-address gates** (cached response resent only to the requester's IP address,
+    ApplicationReady Response accepted only from the controller's IP address): ✅ settled
+    for the Connect and the ApplicationReady Response of an AR: the pair sent both from the
+    same IP address, one CPU's own address (not the system address), and after a change of
+    leading CPU a later AR used the other CPU's address throughout. **Still open for a
+    switchover of the pair during an AR**, the only case where a retransmission or a fack
+    could come from the other CPU's address and be ignored; not exercised. The `debug` log
+    settles it (`Cm` logs the source of the Connect that sets the controller address, of
+    every Response accepted or ignored, of every fack and cache hit, with the stored
+    requester or controller address);
   - the response cache key has no source: a host that knows the controller's activity UUID
     can pre-empt a sequence number with its own complete request; the controller's request
     then hits the cache, fails the requester check and is ignored (no authentication on

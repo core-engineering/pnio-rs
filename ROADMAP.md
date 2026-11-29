@@ -61,10 +61,10 @@ not from captures: [`docs/pdev-golden-frames.md`](https://github.com/core-engine
 - **DCE-RPC connectionless, the rest**: `ping` reply (`working` / `nocall`), `cancel_ack`, a
   retransmission timer for the device's own fragmented responses, a `reject` PDU for an
   oversized request, fragmented Responses to the device's own ApplicationReady call.
-  Fragmented requests are implemented (unreleased) and were validated, with an earlier
-  revision of the branch, against an S7-1500 R/H redundant pair that fragments the Connect
-  of a device with 29 submodules; the hardening added since has not been run on hardware,
-  and fragmented responses are unit-tested only.
+  Fragmented requests are in 0.1.1 and **validated** against an S7-1500 R/H redundant pair
+  that fragments the Connect of a device with 29 submodules (900 s at 2 ms). Not triggered
+  on hardware: resends of the device's responses, retransmitted requests and a switchover of
+  the pair during an AR; fragmented responses are unit-tested only.
 
 ## Then — planned
 

@@ -19,17 +19,22 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   fragment. A response body longer than one 1464-byte datagram is sent fragmented, and a
   `fack` from the requester resends the fragments it reports missing, each resent fragment
   with a new serial number.
-  Hardware status: validated with an earlier revision of this branch only, without the
-  fragment-count bound, the requester check on resends, the per-source eviction, the `fack`
-  number of a late fragment, the new serial numbers on resends and the checks on the
-  ApplicationReady Response, none of which has been run on hardware yet.
-  Observed with that revision: an S7-1500 R/H redundant controller pair sends the Connect
-  request of a device with 29 submodules as two fragments (1384 + 447 bytes, 1831 bytes
-  reassembled, the first one requesting a `fack`); the `fack` (body version 0) was accepted
-  at the first attempt, the AR reached data exchange within the second, held over a 700 s
-  run at a 2 ms update time without a lost cycle, and re-established itself after device
-  restarts. A fragmented *response* sent by this device has never been seen by a real
-  controller: that path is unit-tested only.
+  Hardware status: this release was run against an S7-1500 R/H redundant controller pair,
+  with a device of 29 submodules at a 2 ms update time. The Connect request arrived as two
+  fragments (1384 + 447 bytes, 1831 bytes reassembled, the first one requesting a `fack`);
+  one `fack` (body version 0) was sent and accepted; the ApplicationReady Response came from
+  the same IP address as the Connect (one CPU's own address, not the pair's system address),
+  from another UDP port, and was accepted; the AR reached data exchange within the same
+  second. A 900 s run sent 447,431 cyclic frames and accepted 447,427, with no missed tick,
+  no watchdog expiration, no link error, and no Response or `fack` ignored. On another run,
+  after the leading CPU had changed, the Connect came from the other CPU's address: each AR
+  used one CPU address throughout. An earlier revision of this branch also re-established
+  the AR by itself after device restarts.
+  Not triggered on hardware: a switchover of the pair during an AR, a `fack`-driven resend
+  and a retransmitted request, so the requester check on resends, the per-source eviction,
+  the `fack` number of a late fragment and the serial numbers of resent fragments are
+  unit-tested only; a fragmented *response* sent by this device has never been seen by a
+  real controller.
 - `RpcHeader::is_fragment`, `is_last_fragment`, `wants_fack`, `serial`, `fragment_body`.
 
 ### Changed
