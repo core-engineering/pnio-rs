@@ -1,6 +1,6 @@
 [package]
 name = "pnio"
-version = "0.1.0"
+version = "0.1.1"
 description = "PROFINET RT IO-Device stack in pure Rust (community, not affiliated with PI)"
 edition.workspace = true
 rust-version.workspace = true
