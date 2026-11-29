@@ -172,10 +172,15 @@ pub(crate) fn fack_pdu(req: &RpcHeader, highest_in_order: u16) -> Vec<u8> {
 /// A body that fits one datagram gives one PDU with `template`'s flags and serial
 /// unchanged (frag_num 0), byte-identical to the unfragmented case. A longer one gives
 /// fragments numbered from 0 with [`FLAG1_FRAG`] on all, [`FLAG1_LAST_FRAG`] on the
-/// last, the serial number equal to the fragment number, and [`FLAG1_NO_FACK`] on all
-/// but the last: the receiver facks only the end of the blast, with the highest
-/// fragment it holds in order, and the sender resends from there (see
-/// [`Cm`](crate::cm::Cm)'s handling of an incoming fack).
+/// last, and [`FLAG1_NO_FACK`] on all but the last: the receiver facks only the end of
+/// the blast, with the highest fragment it holds in order, and the sender resends from
+/// there (see [`Cm`](crate::cm::Cm)'s handling of an incoming fack).
+///
+/// The serial number of each fragment is its fragment number, which numbers the
+/// first transmission of the call's fragments 0..n. C706 gives every transmission of a
+/// fragment its own serial number, so a resent fragment is relabelled with the call's
+/// next one by [`set_serial`]; the fack handling relies on `frag_num`, never on the
+/// serial being the fragment's index.
 pub(crate) fn fragment_pdus(template: &RpcHeader, body: &[u8]) -> Vec<Vec<u8>> {
     if body.len() <= MAX_FRAG_BODY {
         let mut h = template.clone();
@@ -206,7 +211,18 @@ pub(crate) fn fragment_pdus(template: &RpcHeader, body: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// What [`Reassembler::accept`] made of one fragment.
+/// Overwrites the serial number of the encoded PDU `pdu` (`serial_hi` at byte 7,
+/// `serial_lo` at byte 79, single bytes whatever the data representation). A buffer
+/// shorter than a header is left unchanged.
+pub(crate) fn set_serial(pdu: &mut [u8], serial: u16) {
+    if pdu.len() >= RpcHeader::LEN {
+        let [hi, lo] = serial.to_be_bytes();
+        pdu[7] = hi;
+        pdu[RpcHeader::LEN - 1] = lo;
+    }
+}
+
+/// What [`Reassembler::accept_from`] made of one fragment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FragOutcome {
     /// The call is not complete yet. `fack` is the `frag_num` to acknowledge (the
@@ -1041,6 +1057,21 @@ mod tests {
             RpcHeader::parse(&pdus[2]).unwrap().frag_len as usize,
             3000 - 2 * MAX_FRAG_BODY
         );
+    }
+
+    #[test]
+    fn set_serial_relabels_only_the_serial_bytes() {
+        let pdus = fragment_pdus(&response_template(), &[0x5a; 2000]);
+        let mut p = pdus[1].clone();
+        set_serial(&mut p, 0x0102);
+        let h = RpcHeader::parse(&p).unwrap();
+        assert_eq!((h.serial(), h.frag_num), (0x0102, 1));
+        let mut back = p.clone();
+        set_serial(&mut back, 1);
+        assert_eq!(back, pdus[1]);
+        let mut short = vec![0u8; 10];
+        set_serial(&mut short, 7);
+        assert_eq!(short, [0u8; 10]);
     }
 
     #[test]

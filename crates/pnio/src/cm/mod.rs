@@ -27,7 +27,9 @@ pub use status::{ConnectBlock, PnioStatus};
 pub use write::{build_write_res, Record, WriteReq, INDEX_MULTIPLE_WRITE};
 
 use crate::im::{Im0, ImStore, INDEX_IM1, INDEX_IM3};
-use crate::rpc::frag::{fack_pdu, fragment_pdus, FackBody, FragOutcome, Reassembler, FACK_NONE};
+use crate::rpc::frag::{
+    fack_pdu, fragment_pdus, set_serial, FackBody, FragOutcome, Reassembler, FACK_NONE,
+};
 use crate::rpc::{
     Drep, NdrRequest, NdrResponse, Opnum, PacketType, RpcError, RpcHeader, Uuid, FLAG1_IDEMPOTENT,
     FLAG1_NO_FACK, PNIO_CONTROLLER_INTERFACE, PNIO_DEVICE_INTERFACE, PNIO_UDP_PORT,
@@ -111,6 +113,9 @@ struct CachedResponse {
     /// highest fragment held in order, acknowledged to a late copy of any fragment.
     req_last_frag: u16,
     pdus: Vec<Vec<u8>>,
+    /// Serial number for the next transmission of a fragment of a fragmented response:
+    /// the first transmission numbers the fragments 0..n, every resend continues.
+    next_serial: u16,
 }
 
 /// One outgoing RPC datagram: the raw bytes to send and the address to send them to.
@@ -345,7 +350,7 @@ impl Cm {
         }
 
         let cache_key = (h.activity, h.seq_num);
-        if let Some((requester, req_last_frag, pdus)) = self.cache_lookup(&cache_key) {
+        if let Some((requester, req_last_frag)) = self.cache_lookup(&cache_key) {
             if requester.ip() != from.ip() {
                 log::debug!(
                     "request from {from} names call activity {} seq_num {} answered to \
@@ -377,6 +382,7 @@ impl Cm {
                 h.activity,
                 h.seq_num
             );
+            let pdus = self.cache_resend(&cache_key, 0);
             output
                 .send
                 .extend(pdus.into_iter().map(|bytes| Outgoing { bytes, to: from }));
@@ -599,6 +605,7 @@ impl Cm {
                             key: *cache_key,
                             requester: ctx.from,
                             req_last_frag: ctx.req_last_frag,
+                            next_serial: u16::try_from(pdus.len()).unwrap_or(u16::MAX),
                             pdus: pdus.clone(),
                         });
                         output.send.extend(pdus.into_iter().map(|bytes| Outgoing {
@@ -691,13 +698,32 @@ impl Cm {
         }
     }
 
-    /// The requester's address, the request's last `frag_num` and the PDUs cached for
-    /// the call `key`.
-    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<(SocketAddr, u16, Vec<Vec<u8>>)> {
+    /// The requester's address and the request's last `frag_num` of the cached call `key`.
+    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<(SocketAddr, u16)> {
         self.cache
             .iter()
             .find(|c| c.key == *key)
-            .map(|c| (c.requester, c.req_last_frag, c.pdus.clone()))
+            .map(|c| (c.requester, c.req_last_frag))
+    }
+
+    /// Copies of the PDUs cached for `key`, from index `from` on, for a resend. Every
+    /// transmission of a fragment of a fragmented response gets a new serial number (the
+    /// call's next one); a single PDU is resent unchanged, byte for byte.
+    fn cache_resend(&mut self, key: &(Uuid, u32), from: usize) -> Vec<Vec<u8>> {
+        let Some(c) = self.cache.iter_mut().find(|c| c.key == *key) else {
+            return Vec::new();
+        };
+        let fragmented = c.pdus.len() > 1;
+        let mut out = Vec::new();
+        for pdu in c.pdus.iter().skip(from) {
+            let mut pdu = pdu.clone();
+            if fragmented {
+                set_serial(&mut pdu, c.next_serial);
+                c.next_serial = c.next_serial.wrapping_add(1);
+            }
+            out.push(pdu);
+        }
+        out
     }
 
     fn cache_insert(&mut self, entry: CachedResponse) {
@@ -727,7 +753,7 @@ impl Cm {
     /// `0xFFFF`). A fack for an unknown call, an unfragmented response, or one that
     /// reports everything received changes nothing; so does a fack from any IP address
     /// other than the requester's (see [`CachedResponse`]).
-    fn on_fack(&self, h: &RpcHeader, body: &[u8], from: SocketAddr, output: &mut CmOutput) {
+    fn on_fack(&mut self, h: &RpcHeader, body: &[u8], from: SocketAddr, output: &mut CmOutput) {
         match FackBody::parse(body, h.drep) {
             Some(b) => log::debug!(
                 "fack from {from}: activity {} seq_num {} frag_num {:#06x}, body vers {} \
@@ -749,10 +775,8 @@ impl Cm {
                 h.frag_num
             ),
         }
-        let Some(CachedResponse {
-            requester, pdus, ..
-        }) = self.cache.iter().find(|c| c.key == (h.activity, h.seq_num))
-        else {
+        let key = (h.activity, h.seq_num);
+        let Some((requester, _)) = self.cache_lookup(&key) else {
             log::debug!(
                 "fack from {from} for unknown call activity {} seq_num {} ignored",
                 h.activity,
@@ -769,12 +793,17 @@ impl Cm {
             );
             return;
         }
+        let n = self
+            .cache
+            .iter()
+            .find(|c| c.key == key)
+            .map_or(0, |c| c.pdus.len());
         let resend_from = if h.frag_num == FACK_NONE {
             0
         } else {
             usize::from(h.frag_num) + 1
         };
-        if pdus.len() <= 1 || resend_from >= pdus.len() {
+        if n <= 1 || resend_from >= n {
             log::debug!(
                 "fack from {from} for activity {} seq_num {} frag_num {:#06x}: nothing to resend",
                 h.activity,
@@ -785,18 +814,15 @@ impl Cm {
         }
         log::debug!(
             "fack from {from} for activity {} seq_num {} frag_num {:#06x}: resending response \
-             fragments {resend_from}..{}",
+             fragments {resend_from}..{n}",
             h.activity,
             h.seq_num,
             h.frag_num,
-            pdus.len()
         );
+        let pdus = self.cache_resend(&key, resend_from);
         output
             .send
-            .extend(pdus[resend_from..].iter().map(|bytes| Outgoing {
-                bytes: bytes.clone(),
-                to: from,
-            }));
+            .extend(pdus.into_iter().map(|bytes| Outgoing { bytes, to: from }));
     }
 }
 
@@ -1392,6 +1418,39 @@ mod tests {
             first.send[1].bytes[RpcHeader::LEN..]
         );
         assert_eq!(RpcHeader::parse(&o.send[0].bytes).unwrap().frag_num, 1);
+    }
+
+    #[test]
+    fn every_transmission_of_a_response_fragment_gets_a_new_serial_number() {
+        let now = Instant::now();
+        let (mut cm, req, first) = cm_with_a_fragmented_response(now);
+        let serial_and_num = |o: &CmOutput| -> Vec<(u16, u16)> {
+            o.send
+                .iter()
+                .map(|s| {
+                    let h = RpcHeader::parse(&s.bytes).unwrap();
+                    (h.serial(), h.frag_num)
+                })
+                .collect()
+        };
+        // First transmission: serial = fragment number (unchanged).
+        assert_eq!(serial_and_num(&first), [(0, 0), (1, 1)]);
+        // Each resend continues the call's serial count, whatever triggers it.
+        let o = cm.handle_datagram(&fack_for(&req, 0), cpu(), now).unwrap();
+        assert_eq!(serial_and_num(&o), [(2, 1)]);
+        let o = cm
+            .handle_datagram(&fack_for(&req, 0xffff), cpu(), now)
+            .unwrap();
+        assert_eq!(serial_and_num(&o), [(3, 0), (4, 1)]);
+        let frags = fragment(&req, &[1384], false);
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(serial_and_num(&o), [(5, 0), (6, 1)]);
+        // Only the serial differs from the first transmission.
+        for (again, orig) in o.send.iter().zip(&first.send) {
+            assert_eq!(again.bytes[..7], orig.bytes[..7]);
+            assert_eq!(again.bytes[8..79], orig.bytes[8..79]);
+            assert_eq!(again.bytes[80..], orig.bytes[80..]);
+        }
     }
 
     #[test]
