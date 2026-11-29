@@ -273,11 +273,12 @@ impl Cm {
     /// with the appropriate PNIO status instead.
     ///
     /// Fragmented requests ([`FLAG1_FRAG`](crate::rpc::FLAG1_FRAG)) are reassembled per
-    /// `(activity, seq_num)` and handled once their last fragment arrives in order; every
+    /// `(source IP address, activity, seq_num)` and handled once their last fragment arrives in order; every
     /// fragment that asks for one (no [`FLAG1_NO_FACK`]) and is not the last is answered
     /// with a `fack` PDU, and the response acknowledges the last. A response body longer
     /// than one datagram (1464-byte PDU) is sent as several fragments. A `fack` from the
-    /// controller resends the fragments of a cached response it reports missing; `ping`
+    /// requester's IP address resends the fragments of a cached response it reports
+    /// missing; `ping`
     /// and `ack` are ignored, and a `cancel` drops the call's partial request.
     pub fn handle_datagram(
         &mut self,
@@ -334,17 +335,32 @@ impl Cm {
             // the one we called). The Response's seq_num is not compared with the
             // call's: replay tests built on the captured exchange answer a later call
             // with the captured Response (seq_num 0); see FOLLOWUPS.md.
-            let outstanding = self.current_call_seq.is_some() && h.activity == self.activity_seed;
-            let from_controller = self.controller_addr.is_some_and(|c| c.ip() == from.ip());
-            if !outstanding || !from_controller {
+            let ignored = match (self.current_call_seq, self.controller_addr) {
+                (None, _) | (_, None) => Some("no call of ours outstanding"),
+                _ if h.activity != self.activity_seed => Some("activity is not ours"),
+                (_, Some(c)) if c.ip() != from.ip() => Some("source is not the controller"),
+                _ => None,
+            };
+            if let Some(reason) = ignored {
                 log::debug!(
-                    "ignoring DCE-RPC Response from {from} for activity {} seq_num {}: not \
-                     the answer to an outstanding call of ours",
+                    "DCE-RPC Response from {from} ignored, {reason}: activity {} seq_num {} \
+                     (ours: activity {} seq_num {:?}, controller {:?})",
                     h.activity,
-                    h.seq_num
+                    h.seq_num,
+                    self.activity_seed,
+                    self.current_call_seq,
+                    self.controller_addr
                 );
                 return Ok(output);
             }
+            log::debug!(
+                "DCE-RPC Response from {from} accepted: activity {} seq_num {} (our call \
+                 seq_num {:?}, controller {:?})",
+                h.activity,
+                h.seq_num,
+                self.current_call_seq,
+                self.controller_addr
+            );
             // FRAG | LAST_FRAG with frag_num 0 is a complete single-fragment PDU.
             if h.is_fragment() && !(h.frag_num == 0 && h.is_last_fragment()) {
                 log::warn!(
@@ -390,7 +406,8 @@ impl Cm {
                 // reassembly), so the sender has nothing left to resend; only the last
                 // fragment re-triggers the response.
                 log::debug!(
-                    "fragment {} of answered call activity {} seq_num {} received again",
+                    "fragment {} from {from} of answered call activity {} seq_num {} \
+                     (requester {requester}) received again",
                     h.frag_num,
                     h.activity,
                     h.seq_num
@@ -401,7 +418,8 @@ impl Cm {
                 return Ok(output);
             }
             log::debug!(
-                "cache hit for activity {} seq_num {}: resending cached response",
+                "cache hit from {from} for activity {} seq_num {} (requester {requester}): \
+                 resending cached response",
                 h.activity,
                 h.seq_num
             );
@@ -494,6 +512,13 @@ impl Cm {
                     )
                 }) {
                     self.controller_addr = Some(SocketAddr::new(from.ip(), PNIO_UDP_PORT));
+                    log::debug!(
+                        "controller address set to {} by the Connect request from {from} \
+                         (activity {} seq_num {})",
+                        SocketAddr::new(from.ip(), PNIO_UDP_PORT),
+                        h.activity,
+                        h.seq_num
+                    );
                     // `call_seq` is NOT reset here: it's scoped to `activity_seed`, which
                     // is fixed for the device's lifetime, not per-AR. DCE-RPC CL duplicate
                     // detection is per `(activity, seq_num)` with a monotonically
@@ -833,7 +858,8 @@ impl Cm {
         };
         if n <= 1 || resend_from >= n {
             log::debug!(
-                "fack from {from} for activity {} seq_num {} frag_num {:#06x}: nothing to resend",
+                "fack from {from} for activity {} seq_num {} frag_num {:#06x} (requester \
+                 {requester}): nothing to resend",
                 h.activity,
                 h.seq_num,
                 h.frag_num
@@ -841,8 +867,8 @@ impl Cm {
             return;
         }
         log::debug!(
-            "fack from {from} for activity {} seq_num {} frag_num {:#06x}: resending response \
-             fragments {resend_from}..{n}",
+            "fack from {from} for activity {} seq_num {} frag_num {:#06x} (requester \
+             {requester}): resending response fragments {resend_from}..{n}",
             h.activity,
             h.seq_num,
             h.frag_num,
