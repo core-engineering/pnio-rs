@@ -210,6 +210,9 @@ pub struct Cm {
     cache: VecDeque<CachedResponse>,
     /// Fragmented requests being reassembled (bounded; see `rpc::frag`).
     reasm: Reassembler,
+    /// The body of the last `fack` received, as parsed (for tests).
+    #[cfg(test)]
+    last_fack_body: Option<FackBody>,
 }
 
 impl Cm {
@@ -228,6 +231,8 @@ impl Cm {
             controller_addr: None,
             cache: VecDeque::new(),
             reasm: Reassembler::new(),
+            #[cfg(test)]
+            last_fack_body: None,
         }
     }
 
@@ -754,7 +759,12 @@ impl Cm {
     /// reports everything received changes nothing; so does a fack from any IP address
     /// other than the requester's (see [`CachedResponse`]).
     fn on_fack(&mut self, h: &RpcHeader, body: &[u8], from: SocketAddr, output: &mut CmOutput) {
-        match FackBody::parse(body, h.drep) {
+        let parsed = FackBody::parse(body, h.drep);
+        #[cfg(test)]
+        {
+            self.last_fack_body = parsed;
+        }
+        match parsed {
             Some(b) => log::debug!(
                 "fack from {from}: activity {} seq_num {} frag_num {:#06x}, body vers {} \
                  window {} max_tsdu {} max_frag_size {} serial {} selack_len {}",
@@ -1478,6 +1488,82 @@ mod tests {
             first.send[0].bytes[RpcHeader::LEN..]
         );
         assert_eq!(cm.state(), ArState::Connected);
+    }
+
+    #[test]
+    fn a_late_intermediate_fragment_after_a_gap_during_reassembly() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[150, 150, 150], false);
+        assert_eq!(frags.len(), 4);
+        let fack = |cm: &mut Cm, i: usize, expect: u16| {
+            assert_fack(
+                &cm.handle_datagram(&frags[i], cpu(), now).unwrap(),
+                &frags[i],
+                expect,
+                cpu(),
+            );
+        };
+        fack(&mut cm, 0, 0);
+        fack(&mut cm, 1, 1);
+        // Fragment 3 (last) before 2: a gap, acknowledged with 1.
+        fack(&mut cm, 3, 1);
+        // Late copies of fragments already held (1, then 0) while the gap is open:
+        // acknowledged with the highest in-order fragment (1), nothing appended.
+        fack(&mut cm, 1, 1);
+        fack(&mut cm, 0, 1);
+        assert_eq!(cm.state(), ArState::Idle);
+        fack(&mut cm, 2, 2);
+        // A late copy of 1 once 2 is in: acknowledged with 2.
+        fack(&mut cm, 1, 2);
+        let o = cm.handle_datagram(&frags[3], cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 1);
+        assert_eq!(o.send[0].bytes, pdu("connect_res"));
+        assert_eq!(o.notify, vec![(ArState::Connected, None)]);
+    }
+
+    #[test]
+    fn a_little_endian_fack_with_a_body_is_parsed_and_resends_from_its_frag_num() {
+        let mut cm = cm();
+        let now = Instant::now();
+        cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        // 44 records x 64 bytes + NDR 20 = 2836 bytes: a response in three fragments.
+        let req = big_write_req(43);
+        let frags = fragment(&req, &[1384, 1384], false);
+        for f in &frags {
+            cm.handle_datagram(f, cpu(), now).unwrap();
+        }
+        // The fack as a little-endian controller sends it: header and version-0 body
+        // in its own drep (the request's, little-endian), frag_num 1 = [0x01, 0x00].
+        let mut h = RpcHeader::parse(&req).unwrap();
+        assert!(h.drep.little_endian);
+        h.ptype = PacketType::Fack;
+        h.flags1 = 0;
+        h.frag_num = 1;
+        h.frag_len = FackBody::LEN as u16;
+        h.serial_hi = 0x01;
+        h.serial_lo = 0x02;
+        let mut b = Vec::new();
+        h.write(&mut b);
+        assert_eq!(b[76..78], [0x01, 0x00]);
+        let body = FackBody {
+            vers: 0,
+            window_size: 4,
+            max_tsdu: 1464,
+            max_frag_size: 1464,
+            serial_num: 0x0102,
+            selack_len: 0,
+        };
+        body.write(&mut b, h.drep);
+        let o = cm.handle_datagram(&b, cpu(), now).unwrap();
+        assert_eq!(cm.last_fack_body, Some(body));
+        // Fragments 0 and 1 held: only fragment 2 is resent (a big-endian misread of
+        // frag_num, 0x0100, would resend nothing).
+        assert_eq!(o.send.len(), 1);
+        let r = RpcHeader::parse(&o.send[0].bytes).unwrap();
+        assert_eq!((r.ptype, r.frag_num), (PacketType::Response, 2));
+        assert!(r.is_last_fragment());
+        assert_eq!(o.send[0].to, cpu());
     }
 
     #[test]
