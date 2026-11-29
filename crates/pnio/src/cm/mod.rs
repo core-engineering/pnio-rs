@@ -389,7 +389,7 @@ impl Cm {
                 frag.len(),
                 h.wants_fack()
             );
-            match self.reasm.accept(&h, frag, now) {
+            match self.reasm.accept_from(&h, frag, from.ip(), now) {
                 FragOutcome::Pending { fack } => {
                     if let Some(n) = fack {
                         self.push_fack(&h, n, from, &mut output);
@@ -1404,6 +1404,38 @@ mod tests {
             first.send[0].bytes[RpcHeader::LEN..]
         );
         assert_eq!(cm.state(), ArState::Connected);
+    }
+
+    #[test]
+    fn another_host_opening_many_fragmented_calls_does_not_starve_the_controller() {
+        use crate::rpc::frag::MAX_REASSEMBLIES;
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[300], false);
+        assert_fack(
+            &cm.handle_datagram(&frags[0], cpu(), now).unwrap(),
+            &frags[0],
+            0,
+            cpu(),
+        );
+        // Another host sends first fragments under twice as many new activity UUIDs
+        // as there are reassembly slots, after the controller's first fragment.
+        for i in 0..2 * MAX_REASSEMBLIES as u8 {
+            let mut f = frags[0].clone();
+            let mut h = RpcHeader::parse(&f).unwrap();
+            h.activity = Uuid([0x60 + i; 16]);
+            let mut hb = Vec::new();
+            h.write(&mut hb);
+            f[..RpcHeader::LEN].copy_from_slice(&hb);
+            let later = now + std::time::Duration::from_millis(u64::from(i) + 1);
+            let o = cm.handle_datagram(&f, other_host(), later).unwrap();
+            assert_fack(&o, &f, 0, other_host());
+        }
+        // The controller's call survived: its last fragment completes the Connect.
+        let o = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 1);
+        assert_eq!(o.send[0].bytes, pdu("connect_res"));
+        assert_eq!(o.notify, vec![(ArState::Connected, None)]);
     }
 
     #[test]

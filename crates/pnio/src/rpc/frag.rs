@@ -18,6 +18,9 @@
 //! cancelled, evicted or times out. At most [`MAX_REASSEMBLIES`] calls are reassembled
 //! at once, so the worst case is `MAX_REASSEMBLIES * MAX_REASSEMBLED_LEN` (288 KiB).
 
+use std::net::IpAddr;
+#[cfg(test)]
+use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use super::{Drep, PacketType, RpcHeader, Uuid, FLAG1_FRAG, FLAG1_LAST_FRAG, FLAG1_NO_FACK};
@@ -42,8 +45,9 @@ pub(crate) const MAX_REASSEMBLED_LEN: usize = 72 * 1024;
 /// Keeps `frag_num` far from `u16::MAX` and from [`FACK_NONE`].
 pub(crate) const MAX_FRAGMENTS: usize = MAX_REASSEMBLED_LEN / 64;
 
-/// How many fragmented calls can be reassembled at the same time (fixed; the oldest is
-/// evicted when a new one starts and all slots are taken).
+/// How many fragmented calls can be reassembled at the same time (fixed; when a new one
+/// starts and all slots are taken, the oldest call of the same source is evicted, else
+/// the oldest of all: see [`Reassembler::accept_from`]).
 pub(crate) const MAX_REASSEMBLIES: usize = 4;
 
 /// A partial request receiving no fragment for this long is dropped. A PROFINET sender
@@ -231,6 +235,8 @@ pub(crate) enum FragOutcome {
 /// One call being reassembled.
 #[derive(Debug)]
 struct Partial {
+    /// IP address the call's fragments come from.
+    src: IpAddr,
     activity: Uuid,
     seq: u32,
     opnum: u16,
@@ -273,9 +279,31 @@ impl Reassembler {
         self.partials.len()
     }
 
-    /// Feeds one request fragment: `h` its header (with [`FLAG1_FRAG`] set) and `frag`
-    /// its body (`frag_len` bytes).
+    /// [`Reassembler::accept_from`] with every fragment from one and the same source.
+    #[cfg(test)]
     pub fn accept(&mut self, h: &RpcHeader, frag: &[u8], now: Instant) -> FragOutcome {
+        self.accept_from(h, frag, IpAddr::V4(Ipv4Addr::UNSPECIFIED), now)
+    }
+
+    /// Feeds one request fragment: `h` its header (with [`FLAG1_FRAG`] set), `frag` its
+    /// body (`frag_len` bytes) and `src` the IP address it came from. A call is
+    /// identified by `(src, activity, seq_num)`: a fragment from another host does not
+    /// join, or drop, a call in progress.
+    ///
+    /// When all [`MAX_REASSEMBLIES`] slots are taken, a new call evicts the oldest call
+    /// of its own source, and the globally oldest only if its source holds none. So a
+    /// host opening many calls (under new activity UUIDs) recycles its own slots and
+    /// cannot push out another host's call in progress. This is not authentication:
+    /// the protocol has none, and a host that sends from the controller's address
+    /// (spoofed), or that knows the controller's activity UUID and sends a request
+    /// with a newer `seq_num` or a `cancel` for it, can still drop that call.
+    pub fn accept_from(
+        &mut self,
+        h: &RpcHeader,
+        frag: &[u8],
+        src: IpAddr,
+        now: Instant,
+    ) -> FragOutcome {
         self.expire(now);
         if self
             .partials
@@ -291,7 +319,7 @@ impl Reassembler {
         let idx = match self
             .partials
             .iter()
-            .position(|p| p.activity == h.activity && p.seq == h.seq_num)
+            .position(|p| p.src == src && p.activity == h.activity && p.seq == h.seq_num)
         {
             Some(i) => i,
             None if h.frag_num != 0 => {
@@ -303,20 +331,10 @@ impl Reassembler {
             }
             None => {
                 if self.partials.len() >= MAX_REASSEMBLIES {
-                    let oldest = (0..self.partials.len())
-                        .min_by_key(|&i| self.partials[i].last_rx)
-                        .expect("non-empty");
-                    let p = self.partials.remove(oldest);
-                    log::warn!(
-                        "RPC reassembly: {MAX_REASSEMBLIES} calls in progress, evicting \
-                         activity {} seq_num {} ({} fragments, {} bytes)",
-                        p.activity,
-                        p.seq,
-                        p.next,
-                        p.body.len()
-                    );
+                    self.evict_for(src);
                 }
                 self.partials.push(Partial {
+                    src,
                     activity: h.activity,
                     seq: h.seq_num,
                     opnum: h.opnum,
@@ -384,6 +402,29 @@ impl Reassembler {
         }
     }
 
+    /// Makes room for a new call from `src`: drops the oldest call from `src`, or the
+    /// oldest of all if `src` holds none.
+    fn evict_for(&mut self, src: IpAddr) {
+        let oldest = |same_src: bool| {
+            (0..self.partials.len())
+                .filter(|&i| !same_src || self.partials[i].src == src)
+                .min_by_key(|&i| self.partials[i].last_rx)
+        };
+        let Some(victim) = oldest(true).or_else(|| oldest(false)) else {
+            return;
+        };
+        let p = self.partials.remove(victim);
+        log::warn!(
+            "RPC reassembly: {MAX_REASSEMBLIES} calls in progress, a new call from {src} \
+             evicts activity {} seq_num {} from {} ({} fragments, {} bytes)",
+            p.activity,
+            p.seq,
+            p.src,
+            p.next,
+            p.body.len()
+        );
+    }
+
     /// A request `(activity, seq_num)` arrived: a partial call of the same activity with
     /// an older sequence number has been given up by its sender and is dropped.
     pub fn note_request(&mut self, activity: Uuid, seq_num: u32) {
@@ -434,6 +475,7 @@ impl Reassembler {
 mod tests {
     use super::*;
     use crate::rpc::{FLAG1_IDEMPOTENT, PNIO_DEVICE_INTERFACE};
+    use std::net::IpAddr;
 
     fn act(n: u8) -> Uuid {
         Uuid([n; 16])
@@ -847,6 +889,83 @@ mod tests {
             ),
             FragOutcome::Complete { .. }
         ));
+    }
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::V4(std::net::Ipv4Addr::new(172, 16, 2, n))
+    }
+
+    #[test]
+    fn a_second_source_cannot_evict_the_first_sources_partial_call() {
+        let mut r = Reassembler::new();
+        let t = Instant::now();
+        let (ctrl, other) = (ip(100), ip(77));
+        r.accept_from(&hdr(act(1), 0, 0, false, false), b"a", ctrl, t);
+        // Another host keeps opening calls under new activities, all later than the
+        // first source's partial call: the table is full after 3 of them, and from then
+        // on each new one evicts that host's own oldest call.
+        for i in 0..4 * MAX_REASSEMBLIES as u8 {
+            let at = t + Duration::from_millis(u64::from(i) + 1);
+            assert_eq!(
+                r.accept_from(&hdr(act(10 + i), 0, 0, false, false), b"x", other, at),
+                pending(Some(0))
+            );
+            assert_eq!(r.len(), MAX_REASSEMBLIES.min(usize::from(i) + 2));
+        }
+        assert_eq!(
+            r.accept_from(&hdr(act(1), 0, 1, true, false), b"b", ctrl, t),
+            FragOutcome::Complete {
+                body: b"ab".to_vec(),
+                fragments: 2
+            }
+        );
+        // The other host's newest calls are the ones kept.
+        let newest = 10 + 4 * MAX_REASSEMBLIES as u8 - 1;
+        assert!(matches!(
+            r.accept_from(&hdr(act(newest), 0, 1, true, false), b"y", other, t),
+            FragOutcome::Complete { .. }
+        ));
+    }
+
+    #[test]
+    fn a_newcomer_whose_source_holds_no_call_evicts_the_globally_oldest() {
+        let mut r = Reassembler::new();
+        let t = Instant::now();
+        for i in 0..MAX_REASSEMBLIES as u8 {
+            let at = t + Duration::from_millis(u64::from(i));
+            r.accept_from(&hdr(act(10 + i), 0, 0, false, false), b"x", ip(77), at);
+        }
+        let later = t + Duration::from_secs(1);
+        r.accept_from(&hdr(act(1), 0, 0, false, false), b"a", ip(100), later);
+        assert_eq!(r.len(), MAX_REASSEMBLIES);
+        // act(10), the oldest, was evicted; act(11) survived.
+        assert_eq!(
+            r.accept_from(&hdr(act(10), 0, 1, true, false), b"y", ip(77), later),
+            pending(Some(FACK_NONE))
+        );
+        assert!(matches!(
+            r.accept_from(&hdr(act(11), 0, 1, true, false), b"y", ip(77), later),
+            FragOutcome::Complete { .. }
+        ));
+    }
+
+    #[test]
+    fn a_fragment_from_another_source_does_not_join_a_partial_call() {
+        let mut r = Reassembler::new();
+        let t = Instant::now();
+        r.accept_from(&hdr(act(1), 0, 0, false, false), b"a", ip(100), t);
+        // Same call, another host: it holds no fragment 0 of its own, and a different
+        // drep from it does not drop the first host's call.
+        let mut h = hdr(act(1), 0, 1, true, false);
+        h.drep = Drep::BIG;
+        assert_eq!(r.accept_from(&h, b"x", ip(77), t), pending(Some(FACK_NONE)));
+        assert_eq!(
+            r.accept_from(&hdr(act(1), 0, 1, true, false), b"b", ip(100), t),
+            FragOutcome::Complete {
+                body: b"ab".to_vec(),
+                fragments: 2
+            }
+        );
     }
 
     #[test]
