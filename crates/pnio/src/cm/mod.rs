@@ -107,6 +107,9 @@ const CACHE_CAPACITY: usize = 4;
 struct CachedResponse {
     key: (Uuid, u32),
     requester: SocketAddr,
+    /// `frag_num` of the request's last fragment (0 for an unfragmented request): the
+    /// highest fragment held in order, acknowledged to a late copy of any fragment.
+    req_last_frag: u16,
     pdus: Vec<Vec<u8>>,
 }
 
@@ -140,6 +143,8 @@ struct RespondCtx {
     opnum: u16,
     args_max: u32,
     from: SocketAddr,
+    /// `frag_num` of the request's last fragment (0 when unfragmented).
+    req_last_frag: u16,
 }
 
 /// Maps a block-parsing failure to the PNIO status to answer with: `Reject(status)`
@@ -340,7 +345,7 @@ impl Cm {
         }
 
         let cache_key = (h.activity, h.seq_num);
-        if let Some((requester, pdus)) = self.cache_lookup(&cache_key) {
+        if let Some((requester, req_last_frag, pdus)) = self.cache_lookup(&cache_key) {
             if requester.ip() != from.ip() {
                 log::debug!(
                     "request from {from} names call activity {} seq_num {} answered to \
@@ -352,7 +357,10 @@ impl Cm {
             }
             if h.is_fragment() && !h.is_last_fragment() {
                 // A late copy of a fragment of a call already answered: acknowledge it
-                // again (if asked); only the last fragment re-triggers the response.
+                // again (if asked) with the highest fragment received in order, i.e. the
+                // last fragment of the completed request (the same rule as a fack during
+                // reassembly), so the sender has nothing left to resend; only the last
+                // fragment re-triggers the response.
                 log::debug!(
                     "fragment {} of answered call activity {} seq_num {} received again",
                     h.frag_num,
@@ -360,7 +368,7 @@ impl Cm {
                     h.seq_num
                 );
                 if h.wants_fack() {
-                    self.push_fack(&h, h.frag_num, from, &mut output);
+                    self.push_fack(&h, req_last_frag, from, &mut output);
                 }
                 return Ok(output);
             }
@@ -376,6 +384,8 @@ impl Cm {
         }
 
         let reassembled;
+        // `frag_num` of the request's last fragment (0 when it came unfragmented).
+        let mut req_last_frag = 0;
         let body = if h.is_fragment() {
             let frag = h.fragment_body(buf)?;
             log::debug!(
@@ -414,6 +424,7 @@ impl Cm {
                         h.opnum,
                         body.len()
                     );
+                    req_last_frag = fragments.saturating_sub(1);
                     reassembled = body;
                     &reassembled[..]
                 }
@@ -532,6 +543,7 @@ impl Cm {
             opnum: h.opnum,
             args_max: req.args_max,
             from,
+            req_last_frag,
         };
         self.apply(actions, Some((ctx, cache_key)), true, &mut output);
         Ok(output)
@@ -583,7 +595,12 @@ impl Cm {
                                 pdus.iter().map(|p| p.len() - RpcHeader::LEN).sum::<usize>()
                             );
                         }
-                        self.cache_insert(*cache_key, ctx.from, pdus.clone());
+                        self.cache_insert(CachedResponse {
+                            key: *cache_key,
+                            requester: ctx.from,
+                            req_last_frag: ctx.req_last_frag,
+                            pdus: pdus.clone(),
+                        });
                         output.send.extend(pdus.into_iter().map(|bytes| Outgoing {
                             bytes,
                             to: ctx.from,
@@ -674,23 +691,20 @@ impl Cm {
         }
     }
 
-    /// The requester's address and the PDUs cached for the call `key`.
-    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<(SocketAddr, Vec<Vec<u8>>)> {
+    /// The requester's address, the request's last `frag_num` and the PDUs cached for
+    /// the call `key`.
+    fn cache_lookup(&self, key: &(Uuid, u32)) -> Option<(SocketAddr, u16, Vec<Vec<u8>>)> {
         self.cache
             .iter()
             .find(|c| c.key == *key)
-            .map(|c| (c.requester, c.pdus.clone()))
+            .map(|c| (c.requester, c.req_last_frag, c.pdus.clone()))
     }
 
-    fn cache_insert(&mut self, key: (Uuid, u32), requester: SocketAddr, pdus: Vec<Vec<u8>>) {
+    fn cache_insert(&mut self, entry: CachedResponse) {
         if self.cache.len() >= CACHE_CAPACITY {
             self.cache.pop_front();
         }
-        self.cache.push_back(CachedResponse {
-            key,
-            requester,
-            pdus,
-        });
+        self.cache.push_back(entry);
     }
 
     /// Queue a `fack` for the request fragment `h`, acknowledging `frag_num`.
@@ -1177,12 +1191,13 @@ mod tests {
         let frags = fragment(&pdu("connect_req"), &[300], false);
         cm.handle_datagram(&frags[0], cpu(), now).unwrap();
         let first = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
-        // The whole request again: fragment 0 is acknowledged (not re-reassembled),
-        // the last fragment gets the cached response, and the AR is not touched.
+        // The whole request again: fragment 0 is acknowledged (not re-reassembled)
+        // with the request's last fragment (1), the last fragment gets the cached
+        // response, and the AR is not touched.
         assert_fack(
             &cm.handle_datagram(&frags[0], cpu(), now).unwrap(),
             &frags[0],
-            0,
+            1,
             cpu(),
         );
         let again = cm.handle_datagram(&frags[1], cpu(), now).unwrap();
@@ -1404,6 +1419,35 @@ mod tests {
             first.send[0].bytes[RpcHeader::LEN..]
         );
         assert_eq!(cm.state(), ArState::Connected);
+    }
+
+    #[test]
+    fn a_late_fragment_of_an_answered_call_is_facked_with_its_last_fragment() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let frags = fragment(&pdu("connect_req"), &[200, 200], false);
+        for f in &frags {
+            cm.handle_datagram(f, cpu(), now).unwrap();
+        }
+        assert_eq!(cm.state(), ArState::Connected);
+        // Every fragment held in order up to the last (2): a late copy of fragment 0
+        // or 1 is acknowledged with 2, so the sender has nothing to resend.
+        for late in [1, 0] {
+            assert_fack(
+                &cm.handle_datagram(&frags[late], cpu(), now).unwrap(),
+                &frags[late],
+                2,
+                cpu(),
+            );
+        }
+        // A late fragment of a call answered unfragmented: its only fragment was 0.
+        let mut cm = cm_clone_by_replay(&[pdu("connect_req")], now);
+        assert_fack(
+            &cm.handle_datagram(&frags[1], cpu(), now).unwrap(),
+            &frags[1],
+            0,
+            cpu(),
+        );
     }
 
     #[test]
