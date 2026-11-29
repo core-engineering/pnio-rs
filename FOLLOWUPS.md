@@ -89,15 +89,34 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
 - **RPC fragmentation** (multi-fragment DCE-RPC requests/responses) — implemented after a
   controller fragmented its Connect request for a device with about 30 submodules (flags1
   `0x24`, fack requested): request reassembly + `fack` (`rpc::frag`, `Cm`), fragmented
-  responses above 1384 body bytes. ✅ **Request path validated on hardware**: an S7-1500 R/H
-  redundant controller pair sends the Connect of a 29-submodule device as two fragments
-  (1384 + 447 bytes), the first requesting a fack; our fack (body version 0) was accepted at
-  the first attempt and the AR held hours of cyclic exchange at 2 ms. Hardened after review:
-  cached responses resent only to the requester's IP address, reassembly eviction per source
-  address, a late fragment of an answered call facked with the request's last fragment, a
-  new serial number on every resent response fragment. Still open:
+  responses above 1384 body bytes. Hardened after review: cached responses resent only to
+  the requester's IP address, reassembly eviction per source address, a late fragment of an
+  answered call facked with the request's last fragment, a new serial number on every
+  resent response fragment, the ApplicationReady Response matched to our call.
+  Hardware status: validated with an earlier revision of this branch only, without the
+  fragment-count bound and without any of the hardening above, none of which has been run
+  on hardware yet. Observed with that revision: an S7-1500 R/H redundant controller pair
+  sends the Connect of a 29-submodule device as two fragments (1384 + 447 bytes, 1831
+  reassembled), the first requesting a fack; our fack (body version 0) was accepted at the
+  first attempt, the AR reached data exchange within the second, held over a 700 s run at
+  2 ms without a lost cycle, and re-established itself after device restarts. Still open:
   - **unproven**: a fragmented *response* from this device has never been seen by a real
     controller (unit-tested only), nor has a controller's `fack` for one;
+  - **open assumption** of the two IP-address gates (cached response resent only to the
+    requester's IP address, ApplicationReady Response accepted only from the controller's
+    IP address): a redundant controller pair has two CPU addresses and a system address,
+    and no capture shows yet that it sends its Connect, its facks / retransmissions and its
+    ApplicationReady Response from the same IP address. A run of the final revision settles
+    it from the `debug` log (`Cm` logs the source of the Connect that sets the controller
+    address, of every Response accepted or ignored, of every fack and cache hit, with the
+    stored requester or controller address);
+  - the response cache key has no source: a host that knows the controller's activity UUID
+    can pre-empt a sequence number with its own complete request; the controller's request
+    then hits the cache, fails the requester check and is ignored (no authentication on
+    the LAN; before the requester check, the controller received the other host's
+    response);
+  - `on_fack` takes the fack body as everything after the header rather than `frag_len`
+    bytes (harmless: the body is length-checked by `FackBody::parse` and only logged);
   - `ping` is not answered (`working`/`nocall`) and `cancel` is not acknowledged
     (`cancel_ack`);
   - our fragmented responses are blasted without a retransmission timer (a lost last

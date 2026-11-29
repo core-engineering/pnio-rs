@@ -19,12 +19,17 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   fragment. A response body longer than one 1464-byte datagram is sent fragmented, and a
   `fack` from the requester resends the fragments it reports missing, each resent fragment
   with a new serial number.
-  Exercised against a real controller: an S7-1500 R/H redundant controller pair sends the
-  Connect request of a device with 29 submodules as two fragments (1384 + 447 bytes, 1831
-  bytes reassembled, the first one requesting a `fack`); the `fack` was accepted at the
-  first attempt, the AR reached data exchange within one second and held for hours of
-  cyclic exchange at 2 ms. A fragmented *response* sent by this device has not been seen
-  with a real controller: that path is unit-tested only.
+  Hardware status: validated with an earlier revision of this branch only, without the
+  fragment-count bound, the requester check on resends, the per-source eviction, the `fack`
+  number of a late fragment, the new serial numbers on resends and the checks on the
+  ApplicationReady Response, none of which has been run on hardware yet.
+  Observed with that revision: an S7-1500 R/H redundant controller pair sends the Connect
+  request of a device with 29 submodules as two fragments (1384 + 447 bytes, 1831 bytes
+  reassembled, the first one requesting a `fack`); the `fack` (body version 0) was accepted
+  at the first attempt, the AR reached data exchange within the second, held over a 700 s
+  run at a 2 ms update time without a lost cycle, and re-established itself after device
+  restarts. A fragmented *response* sent by this device has never been seen by a real
+  controller: that path is unit-tested only.
 - `RpcHeader::is_fragment`, `is_last_fragment`, `wants_fack`, `serial`, `fragment_body`.
 
 ### Changed
