@@ -304,7 +304,8 @@ impl Cm {
 
         if h.ptype == PacketType::Response {
             let body = &buf[RpcHeader::LEN..];
-            if h.is_fragment() {
+            // FRAG | LAST_FRAG with frag_num 0 is a complete single-fragment PDU.
+            if h.is_fragment() && !(h.frag_num == 0 && h.is_last_fragment()) {
                 log::warn!(
                     "dropping fragmented DCE-RPC Response (frag_num {}): the controller's \
                      answers to our own calls are expected in one datagram",
@@ -1311,6 +1312,20 @@ mod tests {
             cm.handle_datagram(&frags[0], cpu(), Instant::now()),
             Err(RpcError::TooShort { .. })
         ));
+    }
+
+    #[test]
+    fn a_single_fragment_flagged_response_is_a_complete_response() {
+        let mut cm = cm();
+        let now = Instant::now();
+        cm.handle_datagram(&pdu("connect_req"), cpu(), now).unwrap();
+        cm.handle_datagram(&pdu("prmend_req"), cpu(), now).unwrap();
+        assert_eq!(cm.state(), ArState::AppReadySent);
+        let mut res = pdu("appready_res");
+        res[2] |= crate::rpc::FLAG1_FRAG | crate::rpc::FLAG1_LAST_FRAG; // frag_num stays 0
+        let o = cm.handle_datagram(&res, cpu_cm(), now).unwrap();
+        assert_eq!(o.notify, vec![(ArState::Data, None)]);
+        assert_eq!(cm.state(), ArState::Data);
     }
 
     #[test]

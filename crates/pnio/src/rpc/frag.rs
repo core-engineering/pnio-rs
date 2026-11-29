@@ -37,6 +37,11 @@ pub(crate) const MAX_FRAG_BODY: usize = MUST_RECV_FRAG_SIZE - RpcHeader::LEN;
 /// (64 records x 68 bytes); 72 KiB.
 pub(crate) const MAX_REASSEMBLED_LEN: usize = 72 * 1024;
 
+/// Cap on the number of fragments of one call: [`MAX_REASSEMBLED_LEN`] / 64, i.e. a
+/// sender is expected to fill at least 64 bytes per fragment (real ones send ~1.4 KB).
+/// Keeps `frag_num` far from `u16::MAX` and from [`FACK_NONE`].
+pub(crate) const MAX_FRAGMENTS: usize = MAX_REASSEMBLED_LEN / 64;
+
 /// How many fragmented calls can be reassembled at the same time (fixed; the oldest is
 /// evicted when a new one starts and all slots are taken).
 pub(crate) const MAX_REASSEMBLIES: usize = 4;
@@ -350,8 +355,23 @@ impl Reassembler {
                 reason: "reassembled request would exceed the 72 KiB limit",
             };
         }
+        if frag.is_empty() && !h.is_last_fragment() {
+            self.partials.remove(idx);
+            return FragOutcome::Dropped {
+                reason: "empty fragment that is not the last one",
+            };
+        }
+        let next = match p.next.checked_add(1) {
+            Some(n) if usize::from(n) <= MAX_FRAGMENTS => n,
+            _ => {
+                self.partials.remove(idx);
+                return FragOutcome::Dropped {
+                    reason: "call made of too many fragments",
+                };
+            }
+        };
         p.body.extend_from_slice(frag);
-        p.next += 1;
+        p.next = next;
         if h.is_last_fragment() {
             let p = self.partials.remove(idx);
             return FragOutcome::Complete {
@@ -654,6 +674,50 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_non_last_fragment_drops_the_call() {
+        let mut r = Reassembler::new();
+        let t = Instant::now();
+        let a = act(1);
+        assert_eq!(
+            r.accept(&hdr(a, 0, 0, false, false), &[1, 2, 3], t),
+            pending(Some(0))
+        );
+        assert!(matches!(
+            r.accept(&hdr(a, 0, 1, false, false), &[], t),
+            FragOutcome::Dropped { .. }
+        ));
+        assert_eq!(r.len(), 0);
+        // An empty non-last first fragment holds nothing either.
+        assert!(matches!(
+            r.accept(&hdr(act(2), 0, 0, false, false), &[], t),
+            FragOutcome::Dropped { .. }
+        ));
+        assert_eq!(r.len(), 0);
+    }
+
+    #[test]
+    fn too_many_tiny_fragments_drop_the_call() {
+        let mut r = Reassembler::new();
+        let t = Instant::now();
+        let a = act(1);
+        let mut dropped = false;
+        // Far past the cap and past u16::MAX: must never panic or wrap.
+        for i in 0..70_000u32 {
+            let fn_ = (i % 0x1_0000) as u16;
+            match r.accept(&hdr(a, 0, fn_, false, true), &[0], t) {
+                FragOutcome::Dropped { .. } => {
+                    dropped = true;
+                    assert_eq!(i as usize, MAX_FRAGMENTS);
+                    break;
+                }
+                other => assert_eq!(other, pending(None)),
+            }
+        }
+        assert!(dropped);
+        assert_eq!(r.len(), 0);
+    }
+
+    #[test]
     fn a_silent_call_times_out_and_each_fragment_restarts_the_timer() {
         let mut r = Reassembler::new();
         let t0 = Instant::now();
@@ -858,6 +922,28 @@ mod tests {
             RpcHeader::parse(&pdus[2]).unwrap().frag_len as usize,
             3000 - 2 * MAX_FRAG_BODY
         );
+    }
+
+    #[test]
+    fn response_fragmentation_boundaries() {
+        let t = response_template();
+        for (len, sizes) in [
+            (MAX_FRAG_BODY + 1, vec![MAX_FRAG_BODY, 1]),
+            (2 * MAX_FRAG_BODY, vec![MAX_FRAG_BODY, MAX_FRAG_BODY]),
+        ] {
+            assert!(len == 1385 || len == 2768);
+            let body = vec![0xa5; len];
+            let pdus = fragment_pdus(&t, &body);
+            assert_eq!(pdus.len(), 2, "body of {len} bytes");
+            for (i, pdu) in pdus.iter().enumerate() {
+                let h = RpcHeader::parse(pdu).unwrap();
+                assert_eq!(h.frag_len as usize, sizes[i], "len {len} fragment {i}");
+                assert_eq!(pdu.len(), RpcHeader::LEN + sizes[i]);
+                assert_eq!(h.frag_num, i as u16);
+                assert!(h.is_fragment());
+                assert_eq!(h.is_last_fragment(), i == 1, "len {len} fragment {i}");
+            }
+        }
     }
 
     #[test]
