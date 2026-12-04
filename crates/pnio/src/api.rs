@@ -199,7 +199,7 @@ impl IoDevice {
         let mac = read_mac(&opts.iface)?;
         let eth = AfPacketTransport::open(&opts.iface).map_err(io_err)?;
         eth.attach_filter(&acyclic_filter()).map_err(io_err)?;
-        let rpc = UdpRpcTransport::bind(std::net::SocketAddr::from(([0, 0, 0, 0], PNIO_UDP_PORT)))
+        let rpc = UdpRpcTransport::bind(std::net::SocketAddr::from((opts.ip, PNIO_UDP_PORT)))
             .map_err(|e| ApiError::Io(std::io::Error::other(e.to_string())))?;
         let app_cpus = opts.app_cpus.clone();
         Self::start_inner(

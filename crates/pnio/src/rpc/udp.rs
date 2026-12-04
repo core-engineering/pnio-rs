@@ -16,8 +16,8 @@ pub struct UdpRpcTransport {
 }
 
 impl UdpRpcTransport {
-    /// Binds a blocking UDP socket to `addr` (typically `0.0.0.0:34964`, or
-    /// `127.0.0.1:0` / `:0` in tests to get an ephemeral port).
+    /// Binds a blocking UDP socket to `addr` (the device IP and port 34964 in
+    /// normal operation, or `127.0.0.1:0` in tests for an ephemeral port).
     pub fn bind(addr: SocketAddr) -> Result<Self, RpcError> {
         let socket = UdpSocket::bind(addr)?;
         socket.set_nonblocking(false)?;
