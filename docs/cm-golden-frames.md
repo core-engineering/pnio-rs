@@ -103,8 +103,10 @@ mirroring the request's `args_max` per the "Key facts" note above.
   order): ARBlockReq, IOCRBlockReq ×2 (Input, Output), ExpectedSubmoduleBlockReq ×5
   (DAP + slots 1-4), AlarmCRBlockReq **last**.
 - **`connect_res.hex`** (Connect.res): ARBlockRes, IOCRBlockRes ×2 (Input, Output),
-  AlarmCRBlockRes, ARServerBlockRes (`81 06`, station name `rt-labs-dev`). No
-  ModuleDiffBlock is ever produced (see `FOLLOWUPS.md`).
+  AlarmCRBlockRes, ARServerBlockRes (`81 06`, station name `rt-labs-dev`). The golden
+  CPU sends `ARProperties = 0x40000011` (Advanced Startup, bit 30 set); for a Legacy
+  Startup AR (bit 30 clear, e.g. the S7-1211C's `0x00000011`) the ARServerBlockRes is
+  omitted. No ModuleDiffBlock is ever produced (see `FOLLOWUPS.md`).
 - **`write_req.hex`** (Write.req, MultipleWrite / PDU stacking, records addressed by
   slot/subslot/index): five records — `0xe040` (the outer MultipleWrite container),
   `0x8071` (PDInterfaceAdjust), `0x7b`, `0x7c`, `0x7d` (module parameters, including

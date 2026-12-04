@@ -988,6 +988,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_startup_response_recalculates_rpc_and_ndr_lengths() {
+        let mut cm = cm();
+        let now = Instant::now();
+        let mut req = pdu("connect_req");
+        // ARBlockReq.ARProperties at PDU offset 148..152.
+        req[148..152].copy_from_slice(&0x0000_0011u32.to_be_bytes());
+        let o = cm.handle_datagram(&req, cpu(), now).unwrap();
+        assert_eq!(o.send.len(), 1);
+        let h = RpcHeader::parse(&o.send[0].bytes).unwrap();
+        assert_eq!(h.frag_len as usize, NdrResponse::LEN + 70);
+        let (n, blocks) =
+            NdrResponse::parse(&o.send[0].bytes[RpcHeader::LEN..], Drep::BIG).unwrap();
+        assert!(PnioStatus(n.status).is_ok());
+        assert_eq!((n.args_len, n.actual_count), (70, 70));
+        assert_eq!(n.max_count, 557);
+        assert_eq!(blocks.len(), 70);
+        let types: Vec<u16> = BlockHeader::read_all(blocks)
+            .unwrap()
+            .into_iter()
+            .map(|(bh, _)| bh.block_type)
+            .collect();
+        assert!(!types.contains(&ty::AR_SERVER_BLOCK_RES));
+        assert_eq!(o.notify, vec![(ArState::Connected, None)]);
+    }
+
+    #[test]
     fn retransmitted_request_gets_cached_response() {
         let mut cm = cm();
         let now = Instant::now();

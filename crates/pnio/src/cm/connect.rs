@@ -86,12 +86,18 @@ impl ConnectReq {
 // ArParams / IocrParams: the AR parameters extracted from a validated Connect request.
 // ---------------------------------------------------------------------------------
 
+/// `ARProperties` bit 30: `1` = Advanced Startup, `0` = Legacy Startup.
+pub const AR_PROPERTIES_ADVANCED_STARTUP: u32 = 1 << 30;
+
 /// The AR parameters extracted from a validated Connect request, ready to build the
 /// device's layout, alarm channel and Connect response from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArParams {
     /// The AR's identifying UUID (`ARBlockReq.ARUUID`).
     pub ar_uuid: Uuid,
+    /// `ARBlockReq.ARProperties` bit 30: `true` = Advanced Startup, `false` = Legacy
+    /// Startup. Decides whether [`build_connect_res`] appends an ARServerBlockRes.
+    pub advanced_startup: bool,
     /// Session key, echoed on every subsequent control exchange for this AR.
     pub session_key: u16,
     /// The controller's MAC address (`ARBlockReq.CMInitiatorMacAdd`).
@@ -320,6 +326,7 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
 
     Ok(ArParams {
         ar_uuid: req.ar.ar_uuid,
+        advanced_startup: req.ar.ar_properties & AR_PROPERTIES_ADVANCED_STARTUP != 0,
         session_key: req.ar.session_key,
         initiator_mac: req.ar.initiator_mac,
         initiator_object_uuid: req.ar.initiator_object_uuid,
@@ -344,14 +351,16 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
 /// Build the Connect response's PNIO blocks: ARBlockRes, IOCRBlockRes x2 (input then
 /// output — that order is assumed, not read back from the request: every PROFINET
 /// engineering tool sends it that way, but nothing here re-derives it from
-/// `ArParams`), AlarmCRBlockRes, ARServerBlockRes.
+/// `ArParams`), AlarmCRBlockRes, and ARServerBlockRes for Advanced Startup only.
 pub fn build_connect_res(params: &ArParams, model: &DeviceModel) -> Vec<u8> {
     let mut out = Vec::new();
     write_ar_block_res(&mut out, params, model);
     write_iocr_block_res(&mut out, 1, &params.input_cr);
     write_iocr_block_res(&mut out, 2, &params.output_cr);
     write_alarm_cr_block_res(&mut out, model.max_alarm_data_length);
-    write_ar_server_block_res(&mut out, &model.station_name);
+    if params.advanced_startup {
+        write_ar_server_block_res(&mut out, &model.station_name);
+    }
     out
 }
 
@@ -440,6 +449,45 @@ mod tests {
         let out = build_connect_res(&p, &model);
         assert_eq!(out, &golden("connect_res")[RES_BLOCKS..]);
         assert_eq!(out.len(), 90);
+    }
+
+    #[test]
+    fn legacy_startup_omits_ar_server_block_res() {
+        let mut r = req();
+        r.ar.ar_properties = 0x0000_0011;
+        let model = DeviceModel::pnet_sample(DEVICE_MAC);
+        let p = validate(&r, &model).unwrap();
+        assert!(!p.advanced_startup);
+        let out = build_connect_res(&p, &model);
+        let types: Vec<u16> = BlockHeader::read_all(&out)
+            .unwrap()
+            .into_iter()
+            .map(|(h, _)| h.block_type)
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                ty::AR_BLOCK_RES,
+                ty::IOCR_BLOCK_RES,
+                ty::IOCR_BLOCK_RES,
+                ty::ALARM_CR_BLOCK_RES
+            ]
+        );
+        assert_eq!(out.len(), 70);
+    }
+
+    #[test]
+    fn advanced_startup_flag_matches_bit_30_only() {
+        let mut r = req();
+        r.ar.ar_properties = 0x4000_0011;
+        let model = DeviceModel::pnet_sample(DEVICE_MAC);
+        assert!(validate(&r, &model).unwrap().advanced_startup);
+        let mut r = req();
+        r.ar.ar_properties = 0x0000_0011;
+        assert!(!validate(&r, &model).unwrap().advanced_startup);
+        let mut r = req();
+        r.ar.ar_properties = AR_PROPERTIES_ADVANCED_STARTUP;
+        assert!(validate(&r, &model).unwrap().advanced_startup);
     }
 
     #[test]
