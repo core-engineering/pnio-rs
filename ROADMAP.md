@@ -47,7 +47,8 @@ the [README](README.md#status) and [`docs/bench-pnet-device.md`](docs/bench-pnet
   device name* and *Flash LED* work, with an optional persistent store.
 - **GSDML V2.31** profile, accepted by TIA. TIA still never wrote I&M1-3 to the device: that
   write path is unit-tested only.
-- RPC replies leave from the address the request was sent to (hosts with several addresses).
+- RPC replies leave from the address the request was sent to (hosts with several addresses);
+  confirmed by the reporter of issue #10 on an S7-1211C.
 
 What the bench confirmed and what still comes from the Wireshark dissector only is listed in
 [`docs/pdev-golden-frames.md`](docs/pdev-golden-frames.md); the runs are in
@@ -113,8 +114,7 @@ E3940 with an Intel `igb` NIC, Debian 13 `PREEMPT_RT`.
   runner, never run against a controller), other NICs and drivers, standard (non-RT) kernels at
   relaxed update times.
 - **What 0.2 could not show on our bench**: an I&M1-3 write from the engineering tool, a
-  controller that adjusts the port (`PDPortDataAdjust`) or checks the MAU type, a host with
-  several addresses on the PROFINET interface.
+  controller that adjusts the port (`PDPortDataAdjust`) or checks the MAU type.
 
 **What to send**, in a [GitHub issue](https://github.com/core-engineering/pnio-rs/issues/new):
 

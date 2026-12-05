@@ -480,8 +480,10 @@ Found during implementation:
 - **Source address of RPC datagrams (issue #10)**: solved in `rpc/udp.rs` by answering each
   peer from the local address it last wrote to (`IP_PKTINFO`), which also holds when the
   address only reaches the interface after a DCP Set. Binding the socket to the device's
-  address (PR #11) was run on the bench with the 1515 and works for a fixed address. Not
-  covered: IPv6, non-Linux hosts (the kernel's choice, as before), and a device-initiated
+  address (PR #11) was run on the bench with the 1515 and works for a fixed address.
+  Confirmed on hardware by the reporter (2026-12-05, S7-1211C, device address added to a
+  bridge whose primary address differs): the replies leave from the device address and the AR
+  reaches `Data`. Not covered: IPv6, non-Linux hosts (the kernel's choice, as before), and a device-initiated
   call to a controller that never wrote to it.
 - **PDExpectedData alignment**: if TIA's PDPortDataCheck is not 4-byte aligned, revisit the
   `0xF842` builder.
