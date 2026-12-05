@@ -430,3 +430,14 @@ and I&M0-3 (`docs/design/2026-08-30-pnio-alarm-diag-im-design.md`):
   DAP `0/1` and the four modules), so the "IM_Supported 0x000E everywhere" ruling is still only
   backed by the p-net capture.
 
+
+## For 0.2.0 (public API)
+
+- **`capture::CaptureError::Pcap` wraps `pcap_file::PcapError`**, so a type of the `pcap-file`
+  crate is part of our public API: a major bump of that dependency is a breaking change of
+  `pnio`. Make the variant carry our own type (a message, or a boxed `std::error::Error`)
+  before 0.2.0. Until then the dependency stays on 2.x: `pcap-file` 3.0 splits the error into
+  `PcapReadError` / `PcapNgReadError`, changes `next_block()`, `PcapPacket::new` and the packet
+  fields (7 compile errors in `capture.rs`), and requires rustc 1.85 while `capture` is a
+  default feature and the MSRV is 1.77 (Dependabot PR #9, closed 2026-12-05, major version
+  ignored).
