@@ -6,6 +6,15 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+### Fixed
+
+- `cm`: the Connect response no longer carries an ARServerBlockRes when the controller asks
+  for Legacy startup (`ARProperties` bit 30 clear); the block is kept for Advanced startup.
+  With the block present an S7-1211C repeated its Connect request and never completed the
+  AR; without it the AR reaches data exchange (reported and fixed in #12 / #13, tested by
+  the contributor on that controller). `cm::ArParams` gains the field `advanced_startup`.
+  The generated GSDML still declares `StartupMode="Advanced"` only.
+
 ## [0.1.1] — 2026-11-29
 
 ### Added
