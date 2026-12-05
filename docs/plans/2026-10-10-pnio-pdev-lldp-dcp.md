@@ -77,6 +77,8 @@ Run on the branch rebased on 0.1.1, with a bench project generated from a file (
 - **"IO device failure - Differing device type"** stood in the CPU buffer for 2.6 s while the device process was stopped and restarted (the edge keeps the device's IP address meanwhile). Not captured, cause not established.
 - **Binding the RPC socket to the device's address** (issue #10, PR #11) was run on this bench with a one-line patch of the branch: the AR and every read work the same.
 
+`tests/pdev_replay.rs` (Task 14 Steps 1-2) is written on these goldens: the peer is the switch, not a CPU, and the reads are `0xF841` / `0xF842`, compared byte for byte with the bench responses.
+
 Still open after this session: `im-write`, a correct topology with the switch in the project, `cpu-lldp`, `wrong-port` by moving the cable, the R/H pair with the rebased branch, switchover.
 
 ## Remaining TIA session (one download)

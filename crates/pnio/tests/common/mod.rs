@@ -26,6 +26,12 @@ pub fn golden(name: &str) -> Vec<u8> {
     parse_hex(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
 }
 
+/// Load `testdata/<dir>/<name>.hex` (the Plan 8 goldens: `dcp`, `lldp`, `pdev`).
+pub fn golden_in(dir: &str, name: &str) -> Vec<u8> {
+    let path = format!("{}/testdata/{dir}/{name}.hex", env!("CARGO_MANIFEST_DIR"));
+    parse_hex(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
+}
+
 /// Offsets inside a VLAN-tagged RTC1 golden frame.
 pub const RT_FRAMEID_OFF: usize = 18;
 pub const RT_CSDU_OFF: usize = 20;

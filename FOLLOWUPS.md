@@ -463,7 +463,9 @@ Found during implementation:
 - **I&M1-3 writes (H1) still never seen** with `PNIO_Version="V2.31"`: not at AR start-up, not
   after a download with I&M1 filled in, neither from the CPU nor from the TIA PC routed to the
   device. To try: the TIA PC on the device's own Ethernet segment.
-- **`tests/pdev_replay.rs` to write** (plan Task 14 Steps 1-2): the goldens exist now.
+- **`tests/pdev_replay.rs` covers what the bench gave**: the switch LLDPDU, the start-up Write
+  with a check, the `0xF841` / `0xF842` reads, TIA's DCP name, flash and reset. Not in it, for
+  lack of a golden: a CPU LLDPDU as the peer, `0x802A` / `0x8080` read on their own.
 - **`LinkState.Port` is `unknown (0)` in PDPortDataReal.** TIA shows the port as OK; give it
   its real value.
 - **"IO device failure - Differing device type" in the CPU buffer** for the 2.6 s of a device
