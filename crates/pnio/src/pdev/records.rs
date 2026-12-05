@@ -241,7 +241,7 @@ mod tests {
     use super::*;
     use crate::cm::{BlockError, BlockHeader, ReadReq, WriteReq};
     use crate::dcp::NetParams;
-    use crate::pdev::{MockLink, Pdev, IFACE_SUBSLOT, PORT_SUBSLOT};
+    use crate::pdev::{CheckRecord, MockLink, Pdev, IFACE_SUBSLOT, PORT_SUBSLOT};
     use crate::rpc::Uuid;
     use crate::testutil::{synthetic_check_record, synthetic_read_req, synthetic_write_record};
     use std::time::Instant;
@@ -322,6 +322,93 @@ mod tests {
         assert!(c.peers[0].port_id.starts_with("port-001"));
         assert_eq!(c.mau_type, Some(0x0010));
         assert_eq!(c.raw, rec.data);
+    }
+
+    /// The start-up Write of the S7-1515 with a topology configured, and its 0x802B record.
+    fn golden_check() -> (WriteReq, CheckRecord) {
+        let w =
+            WriteReq::parse(&crate::testutil::golden_in("pdev", "connect_write_check")).unwrap();
+        let rec = w
+            .records
+            .iter()
+            .find(|r| r.index == index::PD_PORT_DATA_CHECK)
+            .unwrap();
+        assert_eq!((rec.slot, rec.subslot), (0, PORT_SUBSLOT));
+        let c = parse_check(&rec.data).unwrap();
+        assert_eq!(c.raw, rec.data);
+        (w, c)
+    }
+
+    /// The bench device: MAC of the edge's interface, identity given by the CPU, and the
+    /// XC-208 seen on the port (its LLDPDU golden).
+    fn bench_pdev() -> Pdev {
+        let now = Instant::now();
+        let mut p = Pdev::new(
+            [0x8c, 0xf3, 0x19, 0xcd, 0x19, 0xf8],
+            Box::new(MockLink(true.into())),
+            now,
+        );
+        p.set_identity(
+            &NetParams {
+                name: "pnio-dev".into(),
+                ip: [172, 16, 2, 10],
+                subnet: [255, 255, 255, 0],
+                gateway: [172, 16, 2, 10],
+            },
+            now,
+        );
+        p.on_rx(&crate::testutil::golden_in("lldp", "switch_p3"), now);
+        assert!(p.peer().is_some(), "the switch LLDPDU gives a peer");
+        p
+    }
+
+    #[test]
+    fn parses_a_check_peers_record_golden() {
+        // What TIA V21 writes for a port interconnection: one CheckPeers, the peer named
+        // by a bare "port-002" and the CPU's converted interface name; no CheckMAUType.
+        let (_, c) = golden_check();
+        assert_eq!(c.peers.len(), 1);
+        assert_eq!(c.peers[0].port_id, "port-002");
+        assert_eq!(
+            c.peers[0].chassis_id,
+            "plcxb1515.profinetxainterfacexb10733"
+        );
+        assert_eq!(c.mau_type, None);
+    }
+
+    #[test]
+    fn pd_real_data_is_byte_exact_against_the_response_tia_displayed_golden() {
+        // The record data follows the 64-byte IODReadResHeader. TIA's Ports page showed
+        // this very content: neighbour 20:87:56:e3:8b:c2 port 3, 100 Mbit/s full duplex.
+        let golden = crate::testutil::golden_in("pdev", "read_f841_res");
+        assert_eq!(pd_real_data(&bench_pdev()), &golden[64..]);
+    }
+
+    #[test]
+    fn pd_expected_data_is_byte_exact_against_the_bench_response_golden() {
+        // What the CPU wrote at start-up, read back: the check on the port, then the
+        // interface adjust.
+        let (w, c) = golden_check();
+        let adjust = w
+            .records
+            .iter()
+            .find(|r| r.index == index::PD_INTERFACE_ADJUST)
+            .unwrap();
+        let mut p = bench_pdev();
+        p.set_check(Some(c), Instant::now());
+        p.set_iface_adjust(Some(adjust.data.clone()));
+        let golden = crate::testutil::golden_in("pdev", "read_f842_res");
+        assert_eq!(pd_expected_data(&p), &golden[64..]);
+    }
+
+    #[test]
+    fn the_cpu_check_against_the_switch_is_a_chassis_mismatch_golden() {
+        // The bench topology was wrong on purpose (the real neighbour is the XC-208):
+        // the device reported Chassis, and the CPU logged "Wrong partner".
+        let (_, c) = golden_check();
+        let mut p = bench_pdev();
+        p.set_check(Some(c), Instant::now());
+        assert_eq!(p.mismatch(), Some(crate::pdev::Mismatch::Chassis));
     }
 
     #[test]

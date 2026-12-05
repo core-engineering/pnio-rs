@@ -938,6 +938,30 @@ mod tests {
     }
 
     #[test]
+    fn remote_mismatch_goldens_of_the_s7_1515_rebuild_and_parse() {
+        // Port diagnosis sent by this device and acknowledged by an S7-1515 (2026-12-05).
+        let g = golden_alarm("alarm_remote_mismatch_notif");
+        let pdu = parse_frame(&g).unwrap();
+        assert_eq!(build_frame(CPU, DEV, &pdu), g);
+        let RtaBody::Data(RtaData::Notification(n)) = pdu.body else {
+            panic!()
+        };
+        assert_eq!(n.alarm_type, AlarmType::Diagnosis);
+        assert_eq!((n.api, n.slot, n.subslot), (0, 0, 0x8001));
+        assert_eq!((n.module_ident, n.submodule_ident), (0x1, 0x8001));
+        assert_eq!(n.usi, 0x8002);
+
+        let ack = parse_frame(&golden_alarm("alarm_remote_mismatch_ack_cpu")).unwrap();
+        let RtaBody::Data(RtaData::Ack(a)) = ack.body else {
+            panic!()
+        };
+        assert_eq!(a.alarm_type, AlarmType::Diagnosis);
+        assert_eq!((a.api, a.slot, a.subslot), (0, 0, 0x8001));
+        assert_eq!(a.specifier, n.specifier);
+        assert!(a.status.is_ok());
+    }
+
+    #[test]
     fn is_alarm_frame_discriminates() {
         assert!(is_alarm_frame(&golden_alarm("alarm_process_notif")));
         assert!(!is_alarm_frame(&golden_alarm("im0_read_req")));

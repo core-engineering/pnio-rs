@@ -689,6 +689,24 @@ mod tests {
         );
     }
 
+    /// The notification `DiagStore` builds for a chassis mismatch is the one an S7-1515
+    /// received and acknowledged on the bench (2026-12-05).
+    #[test]
+    fn port_chassis_mismatch_notification_is_the_bench_golden() {
+        use crate::pdev::Mismatch;
+        let model = DeviceModel::pnet_sample(MacAddr([0; 6]));
+        let mut s = DiagStore::from_model(&model).with_port(&model);
+        let n = s.set_port_mismatch(Some(Mismatch::Chassis));
+        let golden = parse_frame(&crate::testutil::golden_alarm(
+            "alarm_remote_mismatch_notif",
+        ))
+        .unwrap();
+        let RtaBody::Data(RtaData::Notification(g)) = golden.body else {
+            panic!()
+        };
+        assert_eq!(n, vec![g]);
+    }
+
     #[test]
     fn port_mismatch_without_with_port_is_ignored() {
         let model = DeviceModel::pnet_sample(MacAddr([0; 6]));

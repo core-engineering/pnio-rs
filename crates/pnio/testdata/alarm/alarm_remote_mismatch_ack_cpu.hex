@@ -1,0 +1,5 @@
+# frame 3299 of connect-topo.pcap, plan8-20261205 (S7-1515-2 PN FW V2.9.9, TIA V21, project PnioBench1515): CPU -> device, Alarm Low 0xFE01 DATA: AlarmAck of the remote-mismatch notification, PNIOStatus OK
+8c f3 19 cd 19 f8 ec 1c 5d 61 e7 3c 88 92 fe 01
+00 00 00 00 11 11 ff ff ff ff 00 16 80 02 00 12
+01 00 00 01 00 00 00 00 00 00 80 01 a8 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00

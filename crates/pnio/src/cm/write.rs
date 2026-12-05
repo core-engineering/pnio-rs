@@ -182,6 +182,24 @@ mod tests {
     }
 
     #[test]
+    fn connect_write_check_golden_carries_the_pdev_records_and_rebuilds_its_response() {
+        // S7-1515 FW V2.9.9, topology configured: the start-up Write holds 0x8071 and
+        // 0x802B, no 0x802F (nothing to adjust on the port). The response is the one the
+        // device sent and the CPU accepted.
+        let w =
+            WriteReq::parse(&crate::testutil::golden_in("pdev", "connect_write_check")).unwrap();
+        let idx: Vec<u16> = w.records.iter().map(|r| r.index).collect();
+        assert!(idx.contains(&0x8071), "PDInterfaceAdjust present: {idx:x?}");
+        assert!(idx.contains(&0x802B), "PDPortDataCheck present: {idx:x?}");
+        assert!(!idx.contains(&0x802F), "no PDPortDataAdjust: {idx:x?}");
+        let ok = vec![PnioStatus::OK; w.records.len()];
+        assert_eq!(
+            build_write_res(&w, &ok),
+            crate::testutil::golden_in("pdev", "connect_write_check_res")
+        );
+    }
+
+    #[test]
     fn write_res_carries_one_status_per_record() {
         let w = WriteReq::parse(&golden("write_req")[BLOCKS..]).unwrap();
         let all_ok = vec![PnioStatus::OK; w.records.len()];
