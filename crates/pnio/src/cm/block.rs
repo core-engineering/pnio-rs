@@ -511,8 +511,9 @@ impl ExpectedSubmoduleBlockReq {
             return Err(BlockError::Malformed("data description tag"));
         }
         let data_length = c.u16()?;
-        let length_iocs = c.u8()?;
+        // Wire order: SubmoduleDataLength, LengthIOPS, LengthIOCS.
         let length_iops = c.u8()?;
+        let length_iocs = c.u8()?;
         Ok(DataDescription {
             data_length,
             length_iocs,
@@ -679,6 +680,29 @@ mod tests {
         assert_eq!(
             (output.apis[0].io_data.len(), output.apis[0].iocs.len()),
             (3, 6)
+        );
+    }
+
+    #[test]
+    fn data_description_reads_length_iops_before_length_iocs() {
+        let b = connect_blocks();
+        let all = BlockHeader::read_all(&b).unwrap();
+        // DAP block, first submodule's only DataDescription: NumberOfAPIs 2, API 4,
+        // SlotNumber 2, ModuleIdentNumber 4, ModuleProperties 2, NumberOfSubmodules 2,
+        // SubslotNumber 2, SubmoduleIdentNumber 4, SubmoduleProperties 2,
+        // DataDescription 2, SubmoduleDataLength 2, then the two length octets.
+        let mut body = all[3].1.to_vec();
+        assert_eq!(body[28..30], [1, 1]);
+        body[28] = 2;
+        body[29] = 3;
+        let dap = ExpectedSubmoduleBlockReq::parse(&body).unwrap();
+        assert_eq!(
+            dap.apis[0].submodules[0].input,
+            Some(DataDescription {
+                data_length: 0,
+                length_iocs: 3,
+                length_iops: 2
+            })
         );
     }
 

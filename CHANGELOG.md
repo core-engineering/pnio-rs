@@ -14,6 +14,10 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   AR; without it the AR reaches data exchange (reported and fixed in #12 / #13, tested by
   the contributor on that controller). `cm::ArParams` gains the field `advanced_startup`.
   The generated GSDML still declares `StartupMode="Advanced"` only.
+- `cm`: `DataDescription` of an ExpectedSubmoduleBlockReq is read in wire order,
+  SubmoduleDataLength, LengthIOPS, LengthIOCS: `length_iops` and `length_iocs` held each
+  other's octet. No effect with a controller that sends 1 for both, which is every one seen
+  so far, and neither field is checked.
 
 ## [0.1.1] — 2026-11-29
 
