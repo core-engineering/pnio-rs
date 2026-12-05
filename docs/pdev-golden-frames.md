@@ -484,9 +484,34 @@ Bench: S7-1518HF R/H pair (FW V3.1.6, CPU MACs `ec:1c:5d:b0:bf:74` and `ec:1c:5d
 
 Not captured, for lack of a TIA download with the topology configured or of a free CPU port:
 
-- the Connect-phase Write of `0x802B` / `0x802F` (`pdev/connect_write_check`): **no capture holds a single Write (opnum 3)**, at AR setup or later, so neither PDPortDataCheck, PDPortDataAdjust, PDInterfaceAdjust (`0x8071`) nor I&M1-3 (`0xAFF1`-`0xAFF3`) were ever written;
+- the Connect-phase Write of `0x802B` / `0x802F` (`pdev/connect_write_check`, taken on 2026-12-05, §4.1): **no capture holds a single Write (opnum 3)**, at AR setup or later, so neither PDPortDataCheck, PDPortDataAdjust, PDInterfaceAdjust (`0x8071`) nor I&M1-3 (`0xAFF1`-`0xAFF3`) were ever written;
 - reads of `0x802A` and `0x8080` (TIA did not issue them with the *Ports* page closed);
 - the CPU's LLDPDU (`lldp/cpu_x1`): LLDP is link-local and the device sits behind the switch.
+
+### 4.1 Second campaign (2026-12-05, S7-1515)
+
+Bench: S7-1515-2 PN (FW V2.9.9, X1 `172.16.2.100`, MAC `ec:1c:5d:61:e7:3c`), the same XC-208 (device on P0.3), TIA Portal V21, a project generated for the bench with the GSD of `gen_gsdml` (`PNIO_Version="V2.31"`), update time 2 ms. Device: `typed_bringup` of the branch rebased on 0.1.1. The topology was configured wrong on purpose (CPU port 2 linked to the device's port 1, the real neighbour being the switch), which is what makes the CPU write a check and the device report a mismatch.
+
+| File | What | Goldens taken |
+|---|---|---|
+| `connect-1515.pcap` | first download without topology, AR `Data`, then the download with the topology | none (same exchanges as below) |
+| `connect-topo.pcap` | device restart under the project with the topology, 20 min of cyclic data | `pdev/connect_write_check` (12), `pdev/connect_write_check_res` (13), `alarm/alarm_remote_mismatch_notif` (3294), `alarm/alarm_remote_mismatch_ack_cpu` (3299) |
+| `tia-direct-eno2.pcap` | TIA's *Ports* page and online topology view open, then one more download | `pdev/read_f841_res` (182772), `pdev/read_f842_res` (183627) |
+| `tia-direct-eno1.pcap` | the office-side interface of the edge, with a host route from the TIA PC to the device | none: empty, TIA sent nothing to the device directly |
+
+Confirmed on this controller:
+
+- **The start-up Write with a topology** is one MultipleWrite (`0xE040`) holding `0x8071` (PDInterfaceAdjust, 12 bytes) and `0x802B` (PDPortDataCheck, 68 bytes). No `0x802F`, and no I&M record. Without a topology the Write holds `0x8071` alone.
+- **PDPortDataCheck as TIA V21 writes it**: BlockVersion 1.0, one CheckPeers (`0x020A`) with one peer, **no CheckMAUType**. The peer is named by a bare `port-002` and by the CPU's converted interface name (`plcxb1515.profinetxainterfacexb10733`, 36 bytes), not by its station name.
+- **ChannelErrorType `0x8001`, ExtChannelErrorType `0x8000`, USI `0x8002`** on subslot `0x8001`: accepted and acknowledged by the CPU, shown as "Error on partner - Wrong partner" on `pnio-dev.Port 1` in its diagnostic buffer and as a red link in TIA's online topology view; withdrawn when the device stops, raised again after the AR comes back.
+- **The *Ports* page is fed through the CPU**, not by TIA itself: while it is open the CPU reads `0xF841`, `0xF842`, `0xF00C`, `0xF820` and `0xAFF0` in a loop. `0x802A` and `0x8080` are never read on their own. Our `0xF841` and `0xF842` responses decode with no unknown remainder, and TIA shows the neighbour, the medium and the mode they carry.
+- **The Port ID form `port-001.<NameOfStation>`** in our LLDPDU and in PDPortDataReal is accepted.
+
+Still not captured:
+
+- an I&M1-3 Write: none at AR start-up, none after two downloads with I&M1 filled in and the I&M line of the load preview, neither from the CPU nor from the TIA PC;
+- `0x802F` (PDPortDataAdjust), reads of `0x802A` / `0x8080` on their own, and the CPU's LLDPDU (`lldp/cpu_x1`);
+- a correct topology (the switch is not in the project), so the "no false mismatch against the XC-208's MAC chassis" case stays open.
 
 ## 5. Decoded goldens
 

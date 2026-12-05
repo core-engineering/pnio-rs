@@ -179,7 +179,7 @@ XSD results on `crates/pnio/testdata/gsdml/sample-16real-32bool.xml` (lxml 6, TI
 
 TIA GSD checker import: pending (manual import). Uninstall the old `pnio-dev` GSD first.
 
-**H1 outcome** (TIA writes I&M1-3 once `PNIO_Version="V2.31"`): _to be filled at HIL (plan Task 15)._
+**H1 outcome** (TIA writes I&M1-3 once `PNIO_Version="V2.31"`): **not observed.** On 2026-12-05 (S7-1515 FW V2.9.9, TIA V21, this GSD) I&M1 was filled in, the load preview showed an I&M line, the project was downloaded twice: no I&M1-3 Write reached the device, neither from the CPU at AR start-up nor from the TIA PC (a host route to the device was in place). Left to try: the TIA PC on the device's own Ethernet segment (`bench-pnet-device.md` §6j).
 
 ## Identity caveat
 

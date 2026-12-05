@@ -63,6 +63,22 @@ Captures in `~/bench/captures/plan8-20261030/` (`tcpdump -w` writes classic pcap
 
 Still open: `im-write` (no I&M load function found in TIA, and `connect` shows no I&M Write at AR setup), topology with the `Mismatch::Chassis` check, `cpu-lldp`, switchover.
 
+## Bench findings (2026-12-05, TIA V21 on an S7-1515)
+
+Run on the branch rebased on 0.1.1, with a bench project generated from a file (CPU 1515-2 PN FW V2.9.9, the device at 2 ms). Captures in `~/bench/captures/plan8-20261205/`; the goldens and what they confirm are in `docs/pdev-golden-frames.md` §4.1, the checks in `docs/bench-pnet-device.md` §6j.
+
+- **The rebased branch works on hardware**: AR `Data` at the first attempt, three runs of 11 to 20 minutes at 2 ms with `VERDICT: PASS`, no missed tick, `tick_lateness` p99.99 65 to 67 µs with the new grid.
+- **The GSD of the V2.31 profile is accepted** by TIA V21 and by a 1515.
+- **Task 2 goldens taken**: `pdev/connect_write_check` (+ `_res`), `pdev/read_f841_res`, `pdev/read_f842_res`, `alarm/alarm_remote_mismatch_notif`, `alarm/alarm_remote_mismatch_ack_cpu`, each with a `_golden` test; the device's records and its notification rebuild byte for byte. `read_802a_req` and `read_8080_req` do not exist: the CPU reads `0xF841` instead. `lldp/cpu_x1` is still missing.
+- **Task 15 checks done on the 1515**: 1 (GSD and compile, without the switch in the topology), 6 in another form (wrong partner configured instead of a cable moved: raised, acknowledged, shown, withdrawn, raised again), 8 (reads, zero error), 9 (run with the mismatch active).
+- **H1 is still open**: no I&M1-3 Write, with `PNIO_Version="V2.31"`, I&M1 filled in, the I&M line present in the load preview and two downloads. Nothing came from the TIA PC either, with a host route to the device in place. What is left to try: the PC on the device's own segment.
+- **TIA writes no `0x802F`** and no CheckMAUType for a plain port interconnection.
+- **`LinkState.Port` reads `unknown (0)`** in our PDPortDataReal; TIA shows the port as OK all the same.
+- **"IO device failure - Differing device type"** stood in the CPU buffer for 2.6 s while the device process was stopped and restarted (the edge keeps the device's IP address meanwhile). Not captured, cause not established.
+- **Binding the RPC socket to the device's address** (issue #10, PR #11) was run on this bench with a one-line patch of the branch: the AR and every read work the same.
+
+Still open after this session: `im-write`, a correct topology with the switch in the project, `cpu-lldp`, `wrong-port` by moving the cable, the R/H pair with the rebased branch, switchover.
+
 ## Remaining TIA session (one download)
 
 Everything still open needs TIA or a hand on the bench. This list replaces what is left of Task 2 Steps 1-2 and of Task 15: it is ordered so that the R/H stops once. Name, IP, Flash LED and Reset (Task 15 checks 4, 5, 7) were validated on 2026-10-30 and are not repeated; modes 2 and 4 of `5/6` cannot be tested with TIA.

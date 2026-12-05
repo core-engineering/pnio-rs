@@ -6,8 +6,10 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
-Plan 8 (PDEV / LLDP / DCP Set). Implemented; **bench validation (capture campaign, HIL) pending**:
-wire facts are provisional (dissector-sourced) in `docs/pdev-golden-frames.md`.
+Plan 8 (PDEV / LLDP / DCP Set). Run against real controllers: DCP with TIA on an S7-1518HF R/H
+pair (2026-10-30), the port check, the PDEV reads and the wrong-partner alarm on an S7-1515
+(2026-12-05, `docs/bench-pnet-device.md` §6j). What TIA never sent stays unit-tested only: I&M1-3
+writes, PDPortDataAdjust, CheckMAUType, ResetToFactory `5/6` (`docs/pdev-golden-frames.md` §4.1).
 
 ### Added
 - GSDML V2.31 profile: `PNIO_Version="V2.31"`, `LLDP_NoD_Supported`, `ResetToFactoryModes="2 4"`,

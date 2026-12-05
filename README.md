@@ -119,9 +119,9 @@ TIA import and XSD validation steps).
 |---|---|---|
 | L2 framing, `AF_PACKET` transport, BPF filters, mock | `eth` | ✅ |
 | DCP Identify (name / all), Set‑IP | `dcp` | ✅ HIL (Identify, Set‑IP) |
-| DCP Set‑NameOfStation, Signal, Reset‑to‑factory (modes 2 and 4), `NetParams` + text‑file `NetStore`, IP applied via `IpConfigurator` | `dcp` | 🟡 implemented, **bench validation pending** |
-| LLDP codec + neighbourhood, PDEV records (`0x802A/B/F`, `0x8071`, `0x8080`, `0xF841/2`), remote‑mismatch diagnosis | `lldp`, `pdev`, `diag` | 🟡 implemented, **bench validation pending** — wire facts are dissector‑sourced until the capture campaign ([`docs/pdev-golden-frames.md`](docs/pdev-golden-frames.md)) |
-| GSDML V2.31 profile (`LLDP_NoD_Supported`, `CertificationInfo`, `ResetToFactoryModes`) | `gsdml` | 🟡 XSD‑checked; TIA import and I&M1‑3 write (H1) pending |
+| DCP Set‑NameOfStation, Signal, Reset‑to‑factory (modes 2 and 4), `NetParams` + text‑file `NetStore`, IP applied via `IpConfigurator` | `dcp` | ✅ HIL with TIA on an S7‑1518HF R/H pair (name, IP, flash, reset as TIA sends it); `5/6` modes unit‑tested only |
+| LLDP codec + neighbourhood, PDEV records (`0x802A/B/F`, `0x8071`, `0x8080`, `0xF841/2`), remote‑mismatch diagnosis | `lldp`, `pdev`, `diag` | ✅ HIL on an S7‑1515 (check written at start‑up, `0xF841/2` read by the CPU and shown by TIA, wrong‑partner alarm acknowledged); `0x802F` and CheckMAUType never sent by TIA ([`docs/pdev-golden-frames.md`](docs/pdev-golden-frames.md)) |
+| GSDML V2.31 profile (`LLDP_NoD_Supported`, `CertificationInfo`, `ResetToFactoryModes`) | `gsdml` | ✅ accepted by TIA V21 (S7‑1515 and R/H pair); I&M1‑3 still never written by TIA |
 | DCE‑RPC CL codec, UDP transport, fragmentation (reassembly, fack) | `rpc` | ✅ — fragmented requests HIL (R/H pair, 2 ms); fragmented responses and resends unit‑tested only |
 | AR state machine, records, reconnect | `cm` | ✅ HIL |
 | Cyclic exchange, watchdog, RT thread | `rt` | ✅ HIL — 500 µs / 1 ms, 0 missed ticks |
@@ -142,9 +142,10 @@ application samples, controller‑side abort detected in 0.65 ms on device stop.
 - **No process alarms** (OB40), manufacturer‑specific diagnosis codes, plug/pull alarms,
   `ModuleDiffBlock`, or diagnosis record reads (`0xF820`, `0xF00C`, `0xF80C` — answered "invalid
   index"; the PDEV reads `0xF841`/`0xF842` are served).
-- **PDEV / LLDP / DCP Set are implemented, bench validation pending**: the byte layouts come
-  from the Wireshark dissector, not from a capture, until the capture campaign and the HIL run.
-  Whether TIA V21 now writes I&M1‑3 under `PNIO_Version="V2.31"` is still to be confirmed.
+- **PDEV / LLDP / DCP Set, what the bench has not shown**: TIA V21 never wrote I&M1‑3 to the
+  device, under `PNIO_Version="V2.31"` either, so that write path is unit‑tested only; so are
+  PDPortDataAdjust, CheckMAUType and DCP ResetToFactory `5/6`, which TIA did not send. The
+  topology was only run with a wrong partner configured, not with a correct one.
 - **No SNMP, no MRP, no PTP/IRT, single port** (subslot `0x8001`); DCP Reset‑to‑factory modes 1, 3
   and 8 are refused, `AdjustLinkState`/`AdjustMAUType` are stored but never applied.
 - **RT class 1 only** (no IRT).

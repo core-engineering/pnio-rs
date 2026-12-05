@@ -1118,6 +1118,57 @@ the empty table at the end.
 | 5. Replay on reconnect | Diagnosis re-announced and visible in the CPU after STOP→RUN/cable pull | Cable pull ~5 s: RT watchdog 06:58:33Z, our ERR-RTA code2 5, Idle; Connect 06:58:42Z, Diagnosis re-announced **+19 ms after AppReady**, acked (0.16 ms / 23 ms), data status `Problem` kept. HW download: CPU ERR-RTA «AR removed» → `ControllerErrRta` abort → reconnect 3 s later, replay again; buffer shows the outgoing/incoming Wire-break pair at each reconnect | ✅ |
 | 6. RT non-regression | 10-minute run, active diagnosis, `VERDICT: PASS`, 0 missed ticks | 1470 s at **500 µs** with the diagnosis active: tick lateness p50 0 / p99 14 / p99.99 22 / max 66.2 µs, cycle work max 122 µs, rx interval p99.99 529 / max 641 µs, tx 2 914 044, 0 missed ticks, 0 rx dropped; the printed `VERDICT: FAIL` is the single, deliberate watchdog expiration of check 5 | ✅ |
 
+## 6j. HIL — PDEV, LLDP and the V2.31 GSD on an S7-1515 (Plan 8)
+
+Session of **2026-12-05**. Controller: S7-1515-2 PN, FW V2.9.9, X1 `172.16.2.100` on the
+process VLAN, X2 on the office network. Switch: SCALANCE XC-208, device on P0.3. TIA Portal
+V21 with a bench project generated from a file: the device `pnio-dev` at `172.16.2.10`, update
+time 2 ms, the four modules of `gen_gsdml`, one cyclic OB sending a counter on the first REAL
+output and on the 32 output bits. Device: `typed_bringup` of `feat/pdev-lldp-dcp` rebased on
+0.1.1 (`2ee1885`), musl build, `--cpu 3 --rt-priority 80 --lock-memory --app-cpus 0-1
+--max-rx-interval-us 3000`, LLDP on, `--apply-ip` off. Captures `captures/plan8-20261205/`
+(not versioned); goldens and decoded facts in [`pdev-golden-frames.md`](pdev-golden-frames.md) §4.1.
+
+### Checks
+
+| # | Check | Result |
+|---|---|---|
+| 1 | GSD (`PNIO_Version="V2.31"`) installed, project compiled | ✓ accepted by TIA V21, 0 error |
+| 2 | Download, AR up | ✓ Identify, Set IP (temporary), Connect, Write, PrmEnd, ApplicationReady: `Data` 9 ms after the Connect, first attempt |
+| 3 | Start-up Write with a topology | ✓ `0x8071` + `0x802B` accepted (`0x8071` alone without a topology) |
+| 4 | Wrong partner configured (CPU port 2 ↔ device port 1, real neighbour = the switch) | ✓ device `mismatch=Chassis`; alarm sent 1, acknowledged 1, no retry; CPU buffer "Error on partner - Wrong partner" on `pnio-dev.Port 1`; red link in the online topology view; withdrawn at device stop, raised again after the AR came back |
+| 5 | TIA *Ports* page, online | ✓ fed by the CPU: 69 reads of `0xF841`, 68 of `0xF842`, 27 of `0xF00C`, 26 of `0xF820`, 11 of `0xAFF0`, zero error, AR never dropped. TIA shows port 1 OK, copper, 100 Mbit/s full duplex, neighbour `20:87:56:e3:8b:c2` port 3 |
+| 6 | Cyclic data with the mismatch active, 2 ms | ✓ `PASS` three times (694 s, 20 min, 728 s): no missed tick, no watchdog expiry |
+| 7 | I&M1-3 written by TIA (H1) | ✗ never: I&M1 filled in, I&M line in the load preview, two downloads, a host route from the TIA PC to the device. No Write from the CPU, nothing from the PC |
+
+### Figures (20 min run, 605 567 frames each way)
+
+| | p50 | p99 | p99.99 | max |
+|---|---|---|---|---|
+| `tick_lateness` (from the arming instant) | 40 µs | 57 µs | 67 µs | 75.7 µs |
+| `cycle_work` | 8 µs | 10 µs | 44 µs | 45.1 µs |
+| `rx_interval` | 1999 µs | 2001 µs | 2021 µs | 2028.5 µs |
+
+The lateness figures are the first taken with the grid anchored on the arming instant: they are
+higher than those of §6e to §6h, which left out the lateness of the first wake-up.
+
+### Findings
+
+- **TIA's port and topology diagnostics go through the controller.** With the page closed the
+  CPU reads nothing but I&M0 now and then.
+- **TIA writes one CheckPeers and nothing else** for a port interconnection: no CheckMAUType,
+  no PDPortDataAdjust. The expected peer is the CPU's converted interface name, not its
+  station name.
+- **`LinkState.Port` is `unknown (0)`** in our PDPortDataReal; TIA still shows the port as OK.
+- **"IO device failure - Differing device type"** stood in the CPU buffer for 2.6 s while the
+  device process was stopped and restarted. The edge keeps the device's IP address meanwhile;
+  the frames were not captured and the cause is not established.
+- **The RPC socket bound to the device's address** (one-line patch, issue #10) behaves the
+  same on this bench.
+- Not run: a correct topology (the switch is not in the project), a cable moved to another
+  switch port, DCP name / IP / flash / reset (done on 2026-10-30 against the R/H pair), the R/H
+  pair with the rebased branch, switchover.
+
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis
 (L2-pair isolation) are all done**. `examples/rt_bringup` holds a 1 ms PROFINET update time

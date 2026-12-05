@@ -457,10 +457,23 @@ Out of scope per spec §2 (`docs/design/2026-10-10-pnio-pdev-lldp-dcp-design.md`
 
 Found during implementation:
 
-- **Capture campaign + goldens (plan Task 2) and HIL (Task 15) pending**: every PDEV/LLDP/DCP-Set
-  wire fact is dissector-sourced (`docs/pdev-golden-frames.md`) until then; the `gsdml.md` "H1
-  outcome" line is to be filled at HIL.
-- **`tests/pdev_replay.rs` pending the goldens** (plan Task 14 Steps 1-2).
+- **Capture campaign and HIL, partly done** (2026-10-30 on the R/H pair, 2026-12-05 on an
+  S7-1515: `docs/pdev-golden-frames.md` §4 and §4.1, `docs/bench-pnet-device.md` §6j). Still
+  dissector-sourced only: PDPortDataAdjust, CheckMAUType, the CPU's LLDPDU, ResetToFactory `5/6`.
+- **I&M1-3 writes (H1) still never seen** with `PNIO_Version="V2.31"`: not at AR start-up, not
+  after a download with I&M1 filled in, neither from the CPU nor from the TIA PC routed to the
+  device. To try: the TIA PC on the device's own Ethernet segment.
+- **`tests/pdev_replay.rs` to write** (plan Task 14 Steps 1-2): the goldens exist now.
+- **`LinkState.Port` is `unknown (0)` in PDPortDataReal.** TIA shows the port as OK; give it
+  its real value.
+- **"IO device failure - Differing device type" in the CPU buffer** for the 2.6 s of a device
+  restart on the bench (the host keeps the device's IP address while the process is down).
+  Capture across a restart to see what the CPU receives.
+- **A correct topology on the bench** (the switch in the TIA project) to rule out a false
+  chassis mismatch against the XC-208, whose Chassis ID is its MAC address.
+- **RPC socket bound to the device's address** (issue #10, PR #11): proven on the bench with
+  the 1515. With `apply_ip` the address is only on the interface after the DCP Set, so the
+  bind has to wait for it or follow it.
 - **PDExpectedData alignment**: if TIA's PDPortDataCheck is not 4-byte aligned, revisit the
   `0xF842` builder.
 - **`device/mod.rs` is 2826 lines**: split the tests and the DCP-Set / PDEV glue out.
