@@ -19,7 +19,7 @@ what users ask for.
 | **Exploration** | Studied, not committed to; may never ship |
 | **Out of scope** | Not planned, with the reason |
 
-## 0.1 — available now (crates.io)
+## 0.1 — released
 
 **Validated** against an S7-1515-2 PN (TIA Portal V21), at 500 µs and 1 ms, Linux `PREEMPT_RT`:
 
@@ -36,20 +36,22 @@ what users ask for.
 Measured: tick lateness p99.99 13-22 µs, 12 h 51 soak at 500 µs with 0 anomalies. Details in
 the [README](README.md#status) and [`docs/bench-pnet-device.md`](docs/bench-pnet-device.md).
 
-## 0.2 — implemented, bench pending
+## 0.2 — available now (crates.io)
 
-On branch [`feat/pdev-lldp-dcp`](https://github.com/core-engineering/pnio-rs/tree/feat/pdev-lldp-dcp)
-(unit-tested, run end to end over a veth pair against a scripted controller in CI), released
-once a capture campaign and a HIL run have confirmed it:
+**Validated** against an S7-1515-2 PN and an S7-1518HF R/H pair through a SCALANCE XC-208
+(TIA Portal V21), at 2 ms:
 
 - **LLDP** neighbourhood and **PDEV** records (port and interface data, peer check, remote
   mismatch diagnosis): the controller sees the device in its topology view.
 - **DCP Set-NameOfStation, Signal (LED flash) and Reset-to-factory**: TIA's *Assign PROFINET
   device name* and *Flash LED* work, with an optional persistent store.
-- **GSDML V2.31** profile, expected to let TIA write I&M1-3 (to be confirmed at HIL).
+- **GSDML V2.31** profile, accepted by TIA. TIA still never wrote I&M1-3 to the device: that
+  write path is unit-tested only.
+- RPC replies leave from the address the request was sent to (hosts with several addresses).
 
-Until the bench run, the wire values these features rely on come from the Wireshark dissector,
-not from captures: [`docs/pdev-golden-frames.md`](https://github.com/core-engineering/pnio-rs/blob/feat/pdev-lldp-dcp/docs/pdev-golden-frames.md).
+What the bench confirmed and what still comes from the Wireshark dissector only is listed in
+[`docs/pdev-golden-frames.md`](docs/pdev-golden-frames.md); the runs are in
+[`docs/bench-pnet-device.md`](docs/bench-pnet-device.md) §6j and §6k.
 
 ## Next — planned
 
@@ -110,8 +112,9 @@ E3940 with an Intel `igb` NIC, Debian 13 `PREEMPT_RT`.
 - **Other hosts**: other x86 CPUs, ARM boards (`aarch64`: the test suite passes in CI on a native
   runner, never run against a controller), other NICs and drivers, standard (non-RT) kernels at
   relaxed update times.
-- **The 0.2 branch**, if you have a controller and TIA: the capture campaign is described step by
-  step in Task 2 of the [Plan 8 implementation plan](https://github.com/core-engineering/pnio-rs/blob/feat/pdev-lldp-dcp/docs/plans/2026-10-10-pnio-pdev-lldp-dcp.md).
+- **What 0.2 could not show on our bench**: an I&M1-3 write from the engineering tool, a
+  controller that adjusts the port (`PDPortDataAdjust`) or checks the MAU type, a host with
+  several addresses on the PROFINET interface.
 
 **What to send**, in a [GitHub issue](https://github.com/core-engineering/pnio-rs/issues/new):
 

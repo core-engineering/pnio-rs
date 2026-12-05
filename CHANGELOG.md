@@ -6,6 +6,8 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-05
+
 Plan 8 (PDEV / LLDP / DCP Set). Run against real controllers: DCP with TIA on an S7-1518HF R/H
 pair (2026-10-30), the port check, the PDEV reads and the wrong-partner alarm on an S7-1515
 (2026-12-05, `docs/bench-pnet-device.md` §6j), a conforming topology and 2 ms cyclic data on the
@@ -183,6 +185,7 @@ hardware-in-the-loop at 1 ms and 500 µs on Linux `PREEMPT_RT`.
   path is unit-tested but not yet exercised by a controller.
 - Development identity `0xFFFF`/`0x0001`; not certified by PI. Linux only (`AF_PACKET`).
 
-[Unreleased]: https://github.com/core-engineering/pnio-rs/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/core-engineering/pnio-rs/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/core-engineering/pnio-rs/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/core-engineering/pnio-rs/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/core-engineering/pnio-rs/releases/tag/v0.1.0

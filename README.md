@@ -137,7 +137,7 @@ Measured on the bench (Atom E3940, Debian 13 `PREEMPT_RT`, S7‑1515‑2 PN, TIA
 application samples, controller‑side abort detected in 0.65 ms on device stop. Full reports:
 [`docs/bench-pnet-device.md`](docs/bench-pnet-device.md).
 
-## Limitations (0.1)
+## Limitations (0.2)
 
 - **No process alarms** (OB40), manufacturer‑specific diagnosis codes, plug/pull alarms,
   `ModuleDiffBlock`, or diagnosis record reads (`0xF820`, `0xF00C`, `0xF80C` — answered "invalid
@@ -199,8 +199,8 @@ emits that has a real counterpart is pinned byte‑exact as a "golden frame" wit
 
 ## Roadmap
 
-0.1 (this) is validated on an S7‑1500. 0.2 (LLDP/PDEV, DCP Set‑name/Signal/Reset, GSDML V2.31)
-is implemented and waits for bench validation. Next come process alarms and diagnosis records,
+0.2 (this: LLDP/PDEV, DCP Set‑name/Signal/Reset, GSDML V2.31) is validated on an S7‑1515 and on
+an S7‑1518HF R/H pair. Next come process alarms and diagnosis records,
 then 250 µs and a second port, later an MRP ring client. No dates: statuses and order are in
 [`ROADMAP.md`](ROADMAP.md) — and if you can test on your own controller or hardware, see its
 [Help wanted](ROADMAP.md#help-wanted) section.
