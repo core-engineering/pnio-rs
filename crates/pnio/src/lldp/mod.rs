@@ -457,6 +457,21 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_named_switch_lldpdu_golden() {
+        // The same XC-208 once it carries a PROFINET name: the Chassis ID becomes that
+        // name (subtype 7), the Port ID stays a bare "port-003".
+        let frame = crate::testutil::golden_in("lldp", "switch_p3_named");
+        let (src, pdu) = parse_frame(&frame).unwrap();
+        assert_eq!(src, [0x20, 0x87, 0x56, 0xe3, 0x8b, 0xc5]);
+        assert_eq!(pdu.chassis_id, TlvId::local("myswitch"));
+        assert_eq!(pdu.port_id, TlvId::local("port-003"));
+        let peer = Peer::from_pdu(&pdu, src, Instant::now());
+        assert_eq!(peer.chassis_id, "myswitch");
+        assert_eq!(peer.port_id, "port-003");
+        assert_eq!(peer.mac, [0x20, 0x87, 0x56, 0xe3, 0x8b, 0xc2]);
+    }
+
+    #[test]
     fn device_pdu_round_trips_and_has_the_pinned_tlv_order() {
         let pdu = build_device_pdu(
             "pnio-dev",

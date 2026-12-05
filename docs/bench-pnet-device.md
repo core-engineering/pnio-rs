@@ -1165,9 +1165,39 @@ higher than those of §6e to §6h, which left out the lateness of the first wake
   the frames were not captured and the cause is not established.
 - **The RPC socket bound to the device's address** (one-line patch, issue #10) behaves the
   same on this bench.
-- Not run: a correct topology (the switch is not in the project), a cable moved to another
-  switch port, DCP name / IP / flash / reset (done on 2026-10-30 against the R/H pair), the R/H
-  pair with the rebased branch, switchover.
+- Not run here: a cable moved to another switch port, DCP name / IP / flash / reset (done on
+  2026-10-30 against the R/H pair), switchover. The correct topology and the R/H pair with the
+  rebased branch are in §6k.
+
+## 6k. HIL — the R/H pair, real topology (Plan 8)
+
+Same day, same switch and edge. Controller: S7-1518HF R/H pair, X1 `172.16.2.201` / `.202`,
+system address `.203`. TIA project generated from a file: the device `pnio-rh` at
+`172.16.2.10`, assigned to the IO systems of both CPUs, update time 2 ms, the same four
+modules and cyclic OB; the XC-208 added to the project by hand, device port 1 wired to its
+port 3. Device: `typed_bringup` of `feat/pdev-lldp-dcp` at `4aa1be0` (RPC replies leave from
+the address the request came to), same options as §6j, 1300 s in one run.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Download to the pair, AR up | ✓ Identify by name, Connect (`StartupMode` Advanced, one AR, from the primary CPU), Write, PrmEnd, ApplicationReady: `Data` 3 ms after the Connect, first attempt |
+| 2 | Start-up Write | ✓ `0x8071` + `0x802B`, expected peer `port-003` of the switch's project name |
+| 3 | Switch without a PROFINET name (it announces its MAC as Chassis ID) | ✓ device `mismatch=Chassis`, "Remote mismatch / Peer name of station mismatch" sent once and acknowledged by the CPU |
+| 4 | Name given to the switch from TIA while the AR is up | ✓ the device follows the new LLDPDU within one status period (`peer=myswitch/port-003`), no restart |
+| 5 | Project and switch agreeing on the name, pair downloaded again | ✓ the CPU ends the AR with an ERR-RTA "AR removed", reconnects 2.6 s later; `mismatch=none`, no alarm sent; TIA shows the device and its port green |
+| 6 | Cyclic data, 2 ms, across checks 1 to 5 | ✓ `PASS`: 647 986 ticks, no missed tick, no watchdog expiry, `rx_interval` max 2034.4 µs, `tick_lateness` max 77.4 µs |
+
+Findings:
+
+- **A chassis mismatch against the XC-208 is a true one, not a false one**: as long as the
+  switch has no PROFINET name its Chassis ID is its MAC address, and the CPU expects the
+  project name. Once the switch is named the check passes with no change on the device.
+- **The links stay red in TIA's online topology view** although the device side is conforming:
+  the CPUs cannot reach the switch, whose only IP interface is on the office VLAN, and TIA
+  colours a link from both of its ends. Not a device matter.
+- **The exit summary counts alarms of the last AR only**: it reads `sent=0` although the
+  first AR of the run sent one notification.
+- Not run: switchover, a cable moved to another switch port, I&M1-3 writes.
 
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis

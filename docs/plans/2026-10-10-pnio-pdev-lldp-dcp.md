@@ -79,7 +79,9 @@ Run on the branch rebased on 0.1.1, with a bench project generated from a file (
 
 `tests/pdev_replay.rs` (Task 14 Steps 1-2) is written on these goldens: the peer is the switch, not a CPU, and the reads are `0xF841` / `0xF842`, compared byte for byte with the bench responses.
 
-Still open after this session: `im-write`, a correct topology with the switch in the project, `cpu-lldp`, `wrong-port` by moving the cable, the R/H pair with the rebased branch, switchover.
+Done later the same day on the R/H pair (`docs/bench-pnet-device.md` §6k): the rebased branch with the RPC source-address fix, and a correct topology with the switch in the project (goldens `lldp/switch_p3_named`, `pdev/connect_write_check_match` and its response; no mismatch, no alarm).
+
+Still open after this session: `im-write`, `cpu-lldp`, `wrong-port` by moving the cable, switchover.
 
 ## Remaining TIA session (one download)
 

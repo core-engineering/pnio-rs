@@ -412,6 +412,38 @@ mod tests {
     }
 
     #[test]
+    fn the_cpu_check_against_the_named_switch_matches_golden() {
+        // The R/H pair with the real topology configured: the XC-208 carries the name the
+        // project gives it, so its LLDPDU names the chassis the 0x802B record expects.
+        let w = WriteReq::parse(&crate::testutil::golden_in(
+            "pdev",
+            "connect_write_check_match",
+        ))
+        .unwrap();
+        let rec = w
+            .records
+            .iter()
+            .find(|r| r.index == index::PD_PORT_DATA_CHECK)
+            .unwrap();
+        let c = parse_check(&rec.data).unwrap();
+        assert_eq!(c.peers.len(), 1);
+        assert_eq!(c.peers[0].port_id, "port-003");
+        assert_eq!(c.peers[0].chassis_id, "myswitch");
+
+        let now = Instant::now();
+        let mut p = bench_pdev();
+        p.set_check(Some(c), now);
+        assert_eq!(
+            p.mismatch(),
+            Some(crate::pdev::Mismatch::Chassis),
+            "the unnamed switch announces its MAC"
+        );
+        p.on_rx(&crate::testutil::golden_in("lldp", "switch_p3_named"), now);
+        assert_eq!(p.peer().unwrap().chassis_id, "myswitch");
+        assert_eq!(p.mismatch(), None);
+    }
+
+    #[test]
     fn check_sub_block_list_stops_at_a_zero_block_type() {
         // docs/pdev-golden-frames.md §2.1: a block list ends early at a 0x0000 BlockType.
         let mut rec = synthetic_check_record("port-001.plc", "plc");

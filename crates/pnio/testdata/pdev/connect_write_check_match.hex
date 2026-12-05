@@ -1,0 +1,17 @@
+# frame 1704 of rh-connect-acyclic.pcap, plan8-20261205 (S7-1518HF R/H pair, TIA V21, project PnioBenchRH): CPU Write at AR start-up with the real topology configured, PNIO blocks only: MultipleWrite 0xE040 holding 0x8071 PDInterfaceAdjust and 0x802B PDPortDataCheck (expected peer port-003 of myswitch)
+00 08 00 3c 01 00 00 00 98 52 53 29 52 e0 80 40
+af eb a1 78 c9 0a 1d 3b ff ff ff ff ff ff ff ff
+00 00 e0 40 00 00 00 b4 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 08 00 3c 01 00 00 01 98 52 53 29 52 e0 80 40
+af eb a1 78 c9 0a 1d 3b 00 00 00 00 00 00 80 00
+00 00 80 71 00 00 00 0c 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+02 50 00 08 01 00 00 00 00 00 00 01 00 08 00 3c
+01 00 00 02 98 52 53 29 52 e0 80 40 af eb a1 78
+c9 0a 1d 3b 00 00 00 00 00 00 80 01 00 00 80 2b
+00 00 00 28 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 24
+01 00 00 00 00 00 80 01 02 0a 00 18 01 00 01 08
+70 6f 72 74 2d 30 30 33 08 6d 79 73 77 69 74 63
+68 00 00 00

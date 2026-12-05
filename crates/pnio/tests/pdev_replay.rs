@@ -107,12 +107,22 @@ fn device_in_data(name: &str) -> (Dev, Shared, Shared, Instant) {
     (dev, eth, lldp, t0)
 }
 
-/// `blocks` with every occurrence of the bench ARUUID replaced by this AR's.
+/// ARUUID of the R/H pair goldens (`98525329-52e0-8040-afeb-a178c90a1d3b`).
+const RH_AR: [u8; 16] = [
+    0x98, 0x52, 0x53, 0x29, 0x52, 0xe0, 0x80, 0x40, 0xaf, 0xeb, 0xa1, 0x78, 0xc9, 0x0a, 0x1d, 0x3b,
+];
+
+/// `blocks` with every occurrence of the S7-1515 bench ARUUID replaced by this AR's.
 fn retarget(blocks: &[u8]) -> Vec<u8> {
+    retarget_from(blocks, &BENCH_AR)
+}
+
+/// `blocks` with every occurrence of the ARUUID `from` replaced by this AR's.
+fn retarget_from(blocks: &[u8], from: &[u8; 16]) -> Vec<u8> {
     let mut out = blocks.to_vec();
     let mut i = 0;
     while i + 16 <= out.len() {
-        if out[i..i + 16] == BENCH_AR {
+        if out[i..i + 16] == *from {
             out[i..i + 16].copy_from_slice(&AR);
             i += 16;
         } else {
@@ -203,6 +213,38 @@ fn the_start_up_write_with_a_check_is_answered_as_on_the_bench_and_raises_the_al
     };
     assert_eq!(n.alarm_type, AlarmType::Diagnosis);
     assert_eq!(n, g, "the notification the S7-1515 acknowledged");
+}
+
+#[test]
+fn the_start_up_write_naming_the_real_neighbour_raises_nothing() {
+    // The R/H pair with the real topology configured, the XC-208 carrying its project name.
+    let (mut dev, eth, lldp, t0) = device_in_data("pnio-rh");
+    let eth_before = eth.0.sent().len();
+    lldp.0.push_rx(golden_in("lldp", "switch_p3_named"));
+    let t1 = t0 + Duration::from_millis(1);
+    dev.step(t1, Some(Duration::ZERO)).unwrap();
+    assert_eq!(dev.peer().expect("a peer").chassis_id, "myswitch");
+
+    let write = rpc_request(
+        &golden("write_req")[RPC_OFF..],
+        &retarget_from(&golden_in("pdev", "connect_write_check_match"), &RH_AR),
+        0x200,
+    );
+    let t2 = t1 + Duration::from_millis(1);
+    let res = exchange(&mut dev, write, t2);
+    assert_eq!(
+        res,
+        retarget_from(&golden_in("pdev", "connect_write_check_match_res"), &RH_AR)
+    );
+
+    assert_eq!(dev.port_mismatch(), None);
+    dev.step(t2 + Duration::from_secs(1), Some(Duration::ZERO))
+        .unwrap();
+    assert!(
+        !eth.0.sent()[eth_before..].iter().any(|f| is_alarm_frame(f)),
+        "no alarm: the neighbour is the configured one"
+    );
+    assert_eq!(dev.state(), ArState::Data);
 }
 
 #[test]

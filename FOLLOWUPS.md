@@ -458,7 +458,8 @@ Out of scope per spec §2 (`docs/design/2026-10-10-pnio-pdev-lldp-dcp-design.md`
 Found during implementation:
 
 - **Capture campaign and HIL, partly done** (2026-10-30 on the R/H pair, 2026-12-05 on an
-  S7-1515: `docs/pdev-golden-frames.md` §4 and §4.1, `docs/bench-pnet-device.md` §6j). Still
+  S7-1515 then on the R/H pair: `docs/pdev-golden-frames.md` §4 and §4.1,
+  `docs/bench-pnet-device.md` §6j and §6k). Still
   dissector-sourced only: PDPortDataAdjust, CheckMAUType, the CPU's LLDPDU, ResetToFactory `5/6`.
 - **I&M1-3 writes (H1) still never seen** with `PNIO_Version="V2.31"`: not at AR start-up, not
   after a download with I&M1 filled in, neither from the CPU nor from the TIA PC routed to the
@@ -471,8 +472,11 @@ Found during implementation:
 - **"IO device failure - Differing device type" in the CPU buffer** for the 2.6 s of a device
   restart on the bench (the host keeps the device's IP address while the process is down).
   Capture across a restart to see what the CPU receives.
-- **A correct topology on the bench** (the switch in the TIA project) to rule out a false
-  chassis mismatch against the XC-208, whose Chassis ID is its MAC address.
+- ✅ **A correct topology on the bench** (2026-12-05, R/H pair, `docs/bench-pnet-device.md`
+  §6k): with the XC-208 in the project and named accordingly, no mismatch and no alarm. An
+  unnamed switch announces its MAC as Chassis ID and is a true mismatch.
+- **The `typed_bringup` exit summary counts the alarms of the last AR only.** Sum them over
+  the run.
 - **Source address of RPC datagrams (issue #10)**: solved in `rpc/udp.rs` by answering each
   peer from the local address it last wrote to (`IP_PKTINFO`), which also holds when the
   address only reaches the interface after a DCP Set. Binding the socket to the device's

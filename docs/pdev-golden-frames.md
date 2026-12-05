@@ -511,7 +511,11 @@ Still not captured:
 
 - an I&M1-3 Write: none at AR start-up, none after two downloads with I&M1 filled in and the I&M line of the load preview, neither from the CPU nor from the TIA PC;
 - `0x802F` (PDPortDataAdjust), reads of `0x802A` / `0x8080` on their own, and the CPU's LLDPDU (`lldp/cpu_x1`);
-- a correct topology (the switch is not in the project), so the "no false mismatch against the XC-208's MAC chassis" case stays open.
+
+Added from the R/H pair the same day, with the XC-208 in the project (`lldp/switch_p3_named`, `pdev/connect_write_check_match`, `pdev/connect_write_check_match_res`):
+
+- **A named XC-208 announces its PROFINET name as Chassis ID** (subtype 7, `myswitch`) instead of its MAC address (subtype 4); the Port ID stays a bare `port-003`.
+- **The check then names `port-003` / `myswitch`** and passes: no mismatch, no alarm. With the switch unnamed the same check is a true chassis mismatch, acknowledged by the CPU.
 
 ## 5. Decoded goldens
 

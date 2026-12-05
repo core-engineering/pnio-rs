@@ -8,7 +8,8 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 Plan 8 (PDEV / LLDP / DCP Set). Run against real controllers: DCP with TIA on an S7-1518HF R/H
 pair (2026-10-30), the port check, the PDEV reads and the wrong-partner alarm on an S7-1515
-(2026-12-05, `docs/bench-pnet-device.md` §6j). What TIA never sent stays unit-tested only: I&M1-3
+(2026-12-05, `docs/bench-pnet-device.md` §6j), a conforming topology and 2 ms cyclic data on the
+R/H pair (same day, §6k). What TIA never sent stays unit-tested only: I&M1-3
 writes, PDPortDataAdjust, CheckMAUType, ResetToFactory `5/6` (`docs/pdev-golden-frames.md` §4.1).
 
 ### Added
