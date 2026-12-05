@@ -55,6 +55,12 @@ writes, PDPortDataAdjust, CheckMAUType, ResetToFactory `5/6` (`docs/pdev-golden-
 
 ### Fixed
 - TIA's `0xF841` / `0xF842` probes no longer answer "invalid index".
+- `rpc`: on a host with several IPv4 addresses, RPC responses and the device's own
+  ApplicationReady call leave from the address the controller wrote to, no longer from the
+  one the kernel picks for the route (issue #10, reported with an S7-1211C: the controller
+  dropped the Connect response). Linux only, through `IP_PKTINFO` on the wildcard socket: no
+  address has to be on the interface when the device starts, and one given later by a DCP
+  Set is followed. Unit-tested on loopback; the one-address bench cannot show the fault.
 - DCP Set-IP no longer requires the suite to equal the configured one.
 - `cm`: the Connect response no longer carries an ARServerBlockRes when the controller asks
   for Legacy startup (`ARProperties` bit 30 clear); the block is kept for Advanced startup.

@@ -473,9 +473,12 @@ Found during implementation:
   Capture across a restart to see what the CPU receives.
 - **A correct topology on the bench** (the switch in the TIA project) to rule out a false
   chassis mismatch against the XC-208, whose Chassis ID is its MAC address.
-- **RPC socket bound to the device's address** (issue #10, PR #11): proven on the bench with
-  the 1515. With `apply_ip` the address is only on the interface after the DCP Set, so the
-  bind has to wait for it or follow it.
+- **Source address of RPC datagrams (issue #10)**: solved in `rpc/udp.rs` by answering each
+  peer from the local address it last wrote to (`IP_PKTINFO`), which also holds when the
+  address only reaches the interface after a DCP Set. Binding the socket to the device's
+  address (PR #11) was run on the bench with the 1515 and works for a fixed address. Not
+  covered: IPv6, non-Linux hosts (the kernel's choice, as before), and a device-initiated
+  call to a controller that never wrote to it.
 - **PDExpectedData alignment**: if TIA's PDPortDataCheck is not 4-byte aligned, revisit the
   `0xF842` builder.
 - **`device/mod.rs` is 2826 lines**: split the tests and the DCP-Set / PDEV glue out.
