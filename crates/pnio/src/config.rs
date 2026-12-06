@@ -190,6 +190,7 @@ pub struct DeviceConfig {
     min_device_interval: u16,
     submodules: Vec<SubmoduleSpec>,
     derived: Vec<Derived>, // parallel to `submodules`
+    module_idents: std::collections::BTreeMap<Slot, u32>,
     im0: Im0,
 }
 
@@ -205,6 +206,7 @@ pub struct DeviceConfigBuilder {
     device_id: u16,
     min_device_interval: u16,
     submodules: Vec<SubmoduleSpec>,
+    module_idents: std::collections::BTreeMap<Slot, u32>,
     /// `None` until [`DeviceConfigBuilder::im0`] is called: `build()` then derives
     /// `order_id` from `station_type` (spec §5.4) instead of taking
     /// [`Im0::default`]'s placeholder.
@@ -223,6 +225,7 @@ impl DeviceConfig {
             device_id: 0x0001,
             min_device_interval: 32,
             submodules: Vec::new(),
+            module_idents: std::collections::BTreeMap::new(),
             im0: None,
         }
     }
@@ -308,6 +311,17 @@ impl DeviceConfig {
         cr_lengths(&self.submodules, &self.derived).1 as u16
     }
 
+    /// ModuleIdentNumber for a declared slot. Defaults to `0x100 + slot`.
+    pub fn module_ident(&self, slot: Slot) -> Option<u32> {
+        self.index_of(slot)?;
+        Some(
+            self.module_idents
+                .get(&slot)
+                .copied()
+                .unwrap_or(0x100 + slot.0 as u32),
+        )
+    }
+
     /// The plug-and-play model the `cm` layer validates Connect requests against.
     #[doc(hidden)]
     pub fn model(&self, mac: MacAddr) -> DeviceModel {
@@ -329,7 +343,7 @@ impl DeviceConfig {
         for (spec, d) in self.submodules.iter().zip(&self.derived) {
             slots.push(SlotModel {
                 slot: spec.slot.0,
-                module_ident: 0x100 + spec.slot.0 as u32,
+                module_ident: self.module_ident(spec.slot).expect("declared slot"),
                 submodules: vec![sm(1, 0x1, d.input_len, d.output_len)],
             });
         }
@@ -434,6 +448,12 @@ impl DeviceConfigBuilder {
         self.im0 = Some(im0);
         self
     }
+    /// Sets the ModuleIdentNumber for `slot`. May be called before or after declaring
+    /// the submodule. Multiple slots may use the same number.
+    pub fn module_ident(mut self, slot: Slot, ident: u32) -> Self {
+        self.module_idents.insert(slot, ident);
+        self
+    }
     /// Device → controller data in `slot` (the controller's inputs).
     pub fn input(self, slot: Slot, fields: &[FieldType]) -> Self {
         self.submodule(slot, &format!("in{}", slot.0), fields, &[])
@@ -516,6 +536,7 @@ impl DeviceConfigBuilder {
             min_device_interval: self.min_device_interval,
             submodules,
             derived,
+            module_idents: self.module_idents,
             im0,
         })
     }
@@ -934,6 +955,28 @@ mod tests {
             }]
         );
         assert_eq!(m.find(4, 1).unwrap().output_len, 4);
+    }
+
+    #[test]
+    fn connect_accepts_same_module_ident_in_two_slots() {
+        use crate::cm::{validate, ConnectReq};
+        use crate::testutil::{synthetic_connect_req, SYNTH_BLOCKS_OFF};
+        let cfg = DeviceConfig::builder("a")
+            .module_ident(Slot(2), 0x101)
+            .input(Slot(1), &[Bool])
+            .input(Slot(2), &[Bool])
+            .build()
+            .unwrap();
+        assert_eq!(cfg.module_ident(Slot(1)), Some(0x101));
+        assert_eq!(cfg.module_ident(Slot(2)), Some(0x101));
+        assert_eq!(cfg.module_ident(Slot(3)), None);
+        let model = cfg.model(MacAddr([0; 6]));
+        let pdu = synthetic_connect_req(&model);
+        let req = ConnectReq::parse(&pdu[SYNTH_BLOCKS_OFF..]).unwrap();
+        assert_eq!(req.expected.len(), 3);
+        assert_eq!(req.expected[1].apis[0].module_ident, 0x101);
+        assert_eq!(req.expected[2].apis[0].module_ident, 0x101);
+        validate(&req, &model).unwrap();
     }
 
     #[test]

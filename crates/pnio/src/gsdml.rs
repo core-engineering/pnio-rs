@@ -265,7 +265,7 @@ pub fn render(cfg: &DeviceConfig, meta: &GsdmlMeta) -> String {
             <VirtualSubmoduleItem ID="M{n}_SM" SubmoduleIdentNumber="0x00000001" MayIssueProcessAlarm="false">
               <IOData>
 "#,
-            ident = 0x100u32 + n as u32,
+            ident = cfg.module_ident(s.slot).expect("declared slot"),
             identity = identity
         );
         texts.push((format!("M{n}_Name"), escape(&s.name)));
@@ -554,6 +554,30 @@ mod tests {
             );
             assert_eq!(value("SoftwareRelease"), Some("V0.1.0".to_string()));
         }
+    }
+
+    #[test]
+    fn repeated_module_ident_matches_model() {
+        let cfg = DeviceConfig::builder("a")
+            .input(Slot(1), &[Bool])
+            .input(Slot(2), &[Bool])
+            .module_ident(Slot(2), 0x101)
+            .build()
+            .unwrap();
+        let xml = render(&cfg, &meta());
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let model = cfg.model(crate::eth::MacAddr([0; 6]));
+        let modules: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("ModuleItem"))
+            .collect();
+        for (module, slot) in modules.iter().zip(&model.slots[1..]) {
+            assert_eq!(
+                module.attribute("ModuleIdentNumber"),
+                Some(format!("0x{:08X}", slot.module_ident).as_str())
+            );
+        }
+        assert_eq!(model.slots[1].module_ident, model.slots[2].module_ident);
     }
 
     #[test]
