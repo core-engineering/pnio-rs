@@ -71,6 +71,7 @@ pub struct FieldRef {
 
 /// Errors from [`DeviceConfigBuilder::build`].
 #[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConfigError {
     /// A submodule was declared at slot 0, which is reserved for the DAP.
     #[error("slot 0 is the DAP and cannot carry process data")]

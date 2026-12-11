@@ -45,6 +45,10 @@ the [README](README.md#status) and [`docs/bench-pnet-device.md`](docs/bench-pnet
   mismatch diagnosis): the controller sees the device in its topology view.
 - **DCP Set-NameOfStation, Signal (LED flash) and Reset-to-factory**: TIA's *Assign PROFINET
   device name* and *Flash LED* work, with an optional persistent store.
+- **One module type in several slots** (0.2.1): a shared ModuleIdentNumber, rendered as one
+  GSDML module allowed in those slots; imported in TIA and run on the S7-1515.
+- **Connect rejections** (0.2.1) name the field the way the standard counts it; the CPU keeps
+  the status in its diagnostic buffer.
 - **GSDML V2.31** profile, accepted by TIA. TIA still never wrote I&M1-3 to the device: that
   write path is unit-tested only.
 - RPC replies leave from the address the request was sent to (hosts with several addresses);

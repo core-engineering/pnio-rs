@@ -1213,6 +1213,8 @@ Same bench, S7-1515 (FW V2.9.9), TIA V21, update time 2 ms. Device: `typed_bring
 | 5 | Data per slot, read on the wire (600 frames) | ✓ slot 1 sends 1000 and slot 2 sends 2000 on their first REAL; slot 2 counts the 4 bits of the CPU's constant, slot 1 follows the CPU's counter (256 values seen); IOPS good everywhere |
 | 6 | Channel diagnosis on slot 2, channel 3, line break | ✓ alarm sent for slot 2 and acknowledged in 3 ms; TIA online shows the slot-2 item faulty with "Wire break" on channel 3, the slot-1 item and slot 3 healthy; disappearance sent and acknowledged at exit |
 | 7 | Device stopped and started again on the shared project, three times | ✓ `Data` within 2 s each time |
+| 8 | Power cycle of the whole bench (CPU, switch, device host), device started again by hand | ✓ `Data` on the first Connect |
+| 9 | One hour on the shared project | ✓ `PASS` over 3626 s: 1 813 027 ticks, no missed tick, no watchdog expiry, `rx_interval` max 2045.7 µs, `tick_lateness` max 83.5 µs |
 
 Findings:
 

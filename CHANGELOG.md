@@ -6,6 +6,11 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-11
+
+Connect rejections that name the right field, and one module type in several slots. Run on an
+S7-1515 with TIA Portal V21 (`docs/bench-pnet-device.md` §6l).
+
 ### Fixed
 
 - Connect rejections name the offending field the way IEC 61158-6-10 counts it,
@@ -56,6 +61,8 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ### Changed
 
+- `ConfigError` is `#[non_exhaustive]`: it gains three variants in this release and may gain
+  more. A `match` on it needs a wildcard arm.
 - `cm::ConnectReq::parse` returns the `PnioStatus` to answer with as its error;
   `CmError::Reject` is gone.
 
@@ -238,7 +245,8 @@ hardware-in-the-loop at 1 ms and 500 µs on Linux `PREEMPT_RT`.
   path is unit-tested but not yet exercised by a controller.
 - Development identity `0xFFFF`/`0x0001`; not certified by PI. Linux only (`AF_PACKET`).
 
-[Unreleased]: https://github.com/core-engineering/pnio-rs/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/core-engineering/pnio-rs/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/core-engineering/pnio-rs/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/core-engineering/pnio-rs/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/core-engineering/pnio-rs/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/core-engineering/pnio-rs/releases/tag/v0.1.0
