@@ -34,7 +34,8 @@ One `DeviceAccessPointItem` ("DAP1") plus one `ModuleItem` per declared slot:
 - **One module type in several slots**: `DeviceConfigBuilder::module_ident(slot, ident)` gives
   slots the same ModuleIdentNumber. They are then rendered as one `ModuleItem`, named after the
   lowest of them, with `AllowedInSlots` listing them all (`"2 4"`); their fields must be the
-  same. Not yet imported into TIA in this generated form.
+  same. Imported into TIA V21 and run on an S7-1515 on 2026-12-11
+  (`docs/bench-pnet-device.md` §6l).
 - **DataItem encoding**: each field in a slot's `inputs`/`outputs` list becomes one entry in
   declaration order. A non-`Bool` field is one scalar `DataItem` (`Float32` for `Real`,
   `Integer16` for `Int`, `Unsigned16` for `Word`, `Integer32` for `Dint`). A run of up to 8

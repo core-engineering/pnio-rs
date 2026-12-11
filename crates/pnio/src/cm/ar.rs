@@ -300,10 +300,20 @@ impl Ar {
                         },
                     ]
                 }
-                Err(status) => vec![Action::Respond {
-                    status,
-                    blocks: Vec::new(),
-                }],
+                Err(status) => {
+                    // The controller retries about every 1.5 s: one line per attempt
+                    // is what tells the user which field the device refuses.
+                    log::warn!(
+                        "Connect rejected: PNIOStatus {:#010x} (ErrorCode1 {}, ErrorCode2 {})",
+                        status.to_u32(),
+                        status.code1(),
+                        status.code2()
+                    );
+                    vec![Action::Respond {
+                        status,
+                        blocks: Vec::new(),
+                    }]
+                }
             },
             ArState::Connected | ArState::AppReadySent | ArState::Data => {
                 let ctx = self.ctx.as_ref().expect("ctx present outside Idle");

@@ -1199,6 +1199,39 @@ Findings:
   first AR of the run sent one notification.
 - Not run: switchover, a cable moved to another switch port, I&M1-3 writes.
 
+## 6l. HIL — Connect rejection codes and one module type in two slots (2026-12-11)
+
+Same bench, S7-1515 (FW V2.9.9), TIA V21, update time 2 ms. Device: `typed_bringup` of
+`main` at `a2362fd` plus the two example options `--module-ident` and `--shared-layout`.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `main` against the project of §6j, unchanged | ✓ `Data` on the first Connect, `PASS` over 185 s: 91 896 ticks, no missed tick, `rx_interval` max 2033.4 µs |
+| 2 | Device started with `--module-ident 2:0x1ff` (the project expects `0x102`) | ✓ every Connect (one each 1.5 s) answered `0xDB810307`; Wireshark reads "Faulty ExpectedSubmoduleBlockReq / Error in Parameter ModuleIdentNumber"; the CPU's diagnostic buffer says "IO device failure - Unsupported device configuration" and carries `DB 81 03 07` in the entry's raw coding |
+| 3 | GSD with one `ModuleItem` allowed in slots 1 and 2 (`ModuleIdentNumber` `0x200`), slot 3 its own | ✓ installed in TIA, the module plugged in both slots, hardware compiles with no error |
+| 4 | That project loaded, device `--shared-layout` | ✓ Connect with `0x200` in slots 1 and 2 accepted, `Data` on the first attempt, `PASS` over 220 s: 50 724 ticks, no missed tick, `rx_interval` max 2045.8 µs |
+| 5 | Data per slot, read on the wire (600 frames) | ✓ slot 1 sends 1000 and slot 2 sends 2000 on their first REAL; slot 2 counts the 4 bits of the CPU's constant, slot 1 follows the CPU's counter (256 values seen); IOPS good everywhere |
+| 6 | Channel diagnosis on slot 2, channel 3, line break | ✓ alarm sent for slot 2 and acknowledged in 3 ms; TIA online shows the slot-2 item faulty with "Wire break" on channel 3, the slot-1 item and slot 3 healthy; disappearance sent and acknowledged at exit |
+| 7 | Device stopped and started again on the shared project, three times | ✓ `Data` within 2 s each time |
+
+Findings:
+
+- **"IO device failure - Differing device type" is how this CPU reports a device it cannot
+  find**, not something the device sends: the entry comes 3.7 s after the device stops, and
+  also at CPU power-on with no device running; meanwhile the wire only carries the CPU's
+  unanswered DCP Identify. Its raw coding holds `81 81 3F 06`, a status of the controller's
+  own name and address resolution. Closed as a device matter.
+- **The CPU keeps the device's PNIOStatus in the diagnostic buffer entry** but does not spell
+  the field out: the text is the same for any Connect rejection. The field name is read from
+  the four bytes, or from a capture.
+- A Connect rejected by validation was not logged by the device (only the unchanged AR
+  state); it is now a `warn` line with the status.
+- TIA wants distinct item names for a module plugged twice: a project generator has to name
+  them itself (here `io module_1`, `io module_2`).
+- Checked off the bench: the Connect of the R/H pair of §6k replayed against `main`
+  (`testdata/cm/connect_req_rh.hex`), accepted as on the day.
+- Not run: the R/H pair itself, I&M1-3 writes.
+
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis
 (L2-pair isolation) are all done**. `examples/rt_bringup` holds a 1 ms PROFINET update time

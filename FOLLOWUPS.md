@@ -477,9 +477,9 @@ Found during implementation:
   lack of a golden: a CPU LLDPDU as the peer, `0x802A` / `0x8080` read on their own.
 - **`LinkState.Port` is `unknown (0)` in PDPortDataReal.** TIA shows the port as OK; give it
   its real value.
-- **"IO device failure - Differing device type" in the CPU buffer** for the 2.6 s of a device
-  restart on the bench (the host keeps the device's IP address while the process is down).
-  Capture across a restart to see what the CPU receives.
+- ✅ **"IO device failure - Differing device type" in the CPU buffer** (2026-12-11,
+  `docs/bench-pnet-device.md` §6l): the CPU's wording for a device it cannot find, also
+  logged with no device running. Nothing to change in the device.
 - ✅ **A correct topology on the bench** (2026-12-05, R/H pair, `docs/bench-pnet-device.md`
   §6k): with the XC-208 in the project and named accordingly, no mismatch and no alarm. An
   unnamed switch announces its MAC as Chassis ID and is a true mismatch.

@@ -29,7 +29,10 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   a `BlockLength` below 2 or a body too short or too long for its fields against
   `BlockLength`, a station name that is not UTF-8 against `CMInitiatorStationName` (13) and
   a DataDescription that is neither Input nor Output against `DataDescription` (13).
-- Every Connect rejection decided while parsing the request is logged (`warn`).
+- Every Connect rejection is logged (`warn`), whether decided while parsing the request or
+  while validating it against the device, with the PNIOStatus answered.
+- Checked on an S7-1515: the CPU records the status of a rejected Connect in its diagnostic
+  buffer entry (`DB 81 03 07` for a wrong ModuleIdentNumber).
 
 ### Added
 
@@ -44,7 +47,8 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   `ModuleIdentForUnknownSlot` for a slot that is not declared.
 - `gsdml`: a ModuleIdentNumber shared by several slots is rendered as one `ModuleItem`, named
   after the lowest of them, with one `ModuleItemRef` listing them in `AllowedInSlots`. A
-  device without shared numbers renders as before. Not yet imported into an engineering tool.
+  device without shared numbers renders as before. Imported into TIA V21 and run on an
+  S7-1515 with the module in slots 1 and 2 (AR, cyclic data and a channel diagnosis per slot).
 - `cm::status`: the `ErrorCode2` field positions of every Connect-request block as
   named constants (`block_field`, `ar_field`, `iocr_field`, `expected_submodule_field`,
   `alarm_cr_field`), `CmrpcReason` and `PnioStatus::connect_reject_cmrpc` for the
