@@ -540,6 +540,31 @@ mod tests {
         assert_eq!(r.alarm_cr.max_alarm_data_length, 256);
     }
 
+    /// The Connect of the redundant pair (2026-12-05 bench run), accepted then: it must
+    /// still parse and validate against the sample model.
+    #[test]
+    fn the_redundant_pair_connect_golden_is_accepted() {
+        let frame = golden("connect_req_rh");
+        assert_eq!(frame.len(), 681);
+        let req = ConnectReq::parse(&frame[142..]).unwrap();
+        // The bench device of that run: 16 REAL and 32 BOOL in, the same out.
+        use crate::config::{DeviceConfig, Slot};
+        use crate::data::FieldType::{Bool, Real};
+        let model = DeviceConfig::builder("pnio-rh")
+            .identity(0xFFFF, 0x0001)
+            .min_device_interval(32)
+            .input(Slot(1), &[Real; 16])
+            .input(Slot(2), &[Bool; 32])
+            .output(Slot(3), &[Real; 16])
+            .output(Slot(4), &[Bool; 32])
+            .build()
+            .unwrap()
+            .model(DEVICE_MAC);
+        let p = validate(&req, &model).unwrap();
+        assert_eq!(req.ar.ar_type, 1);
+        assert_eq!((p.input_cr.frame_id, p.output_cr.data_length), (0x8000, 75));
+    }
+
     #[test]
     fn validate_against_pnet_model() {
         let p = validate(&req(), &DeviceModel::pnet_sample(DEVICE_MAC)).unwrap();
