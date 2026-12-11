@@ -6,6 +6,21 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+### Added
+
+- `config`: `DeviceConfigBuilder::module_ident(slot, ident)` sets the ModuleIdentNumber of a
+  slot (default `0x100 + slot`, unchanged), so that one module type can sit in several slots,
+  as a controller configures it from a GSDML where the module is `AllowedInSlots` of more than
+  one (reported and first implemented in #14, run by the contributor on an S7-1211C with the
+  same module in slots 1 and 2: the Connect was rejected with `0xdb818304` before).
+  `DeviceConfig::module_ident(slot)` and `module_types()` read it back. Slots sharing a
+  number must have the same input and output fields; `build()` otherwise fails with
+  `ConfigError::ModuleIdentLayoutMismatch`, and with `BadModuleIdent` for `0` (reserved) or
+  `ModuleIdentForUnknownSlot` for a slot that is not declared.
+- `gsdml`: a ModuleIdentNumber shared by several slots is rendered as one `ModuleItem`, named
+  after the lowest of them, with one `ModuleItemRef` listing them in `AllowedInSlots`. A
+  device without shared numbers renders as before. Not yet imported into an engineering tool.
+
 ## [0.2.0] — 2026-12-05
 
 Plan 8 (PDEV / LLDP / DCP Set). Run against real controllers: DCP with TIA on an S7-1518HF R/H

@@ -123,6 +123,25 @@ pub enum ConfigError {
     /// The declared or defaulted I&M0 identity failed [`Im0::validate`].
     #[error("invalid I&M0 identity: {0}")]
     Im(#[from] ImError),
+    /// [`DeviceConfigBuilder::module_ident`] was given `0`, which is reserved.
+    #[error("slot {0}: module ident number 0 is reserved")]
+    BadModuleIdent(u16),
+    /// [`DeviceConfigBuilder::module_ident`] names a slot that carries no submodule.
+    #[error("module ident number given for slot {0}, which is not declared")]
+    ModuleIdentForUnknownSlot(u16),
+    /// Two slots share a ModuleIdentNumber but not the same input and output fields:
+    /// one module type has one data layout.
+    #[error(
+        "slots {first} and {second} share module ident number {ident:#x} but not the same fields"
+    )]
+    ModuleIdentLayoutMismatch {
+        /// The shared ModuleIdentNumber.
+        ident: u32,
+        /// The lower of the two slots.
+        first: u16,
+        /// The slot whose fields differ from `first`'s.
+        second: u16,
+    },
 }
 
 /// Lay out `fields` per the declaration-order rule: `Bool`s pack 8 per byte
@@ -311,7 +330,9 @@ impl DeviceConfig {
         cr_lengths(&self.submodules, &self.derived).1 as u16
     }
 
-    /// ModuleIdentNumber for a declared slot. Defaults to `0x100 + slot`.
+    /// ModuleIdentNumber of a declared slot: the one given to
+    /// [`DeviceConfigBuilder::module_ident`], `0x100 + slot` otherwise. Slots that share
+    /// a number are one module type, described once in the GSDML.
     pub fn module_ident(&self, slot: Slot) -> Option<u32> {
         self.index_of(slot)?;
         Some(
@@ -320,6 +341,20 @@ impl DeviceConfig {
                 .copied()
                 .unwrap_or(0x100 + slot.0 as u32),
         )
+    }
+
+    /// The module types of the device, in order of their lowest slot: each
+    /// ModuleIdentNumber with the slots that carry it (ascending).
+    pub fn module_types(&self) -> Vec<(u32, Vec<Slot>)> {
+        let mut types: Vec<(u32, Vec<Slot>)> = Vec::new();
+        for spec in &self.submodules {
+            let ident = self.module_ident(spec.slot).expect("declared slot");
+            match types.iter_mut().find(|(i, _)| *i == ident) {
+                Some((_, slots)) => slots.push(spec.slot),
+                None => types.push((ident, vec![spec.slot])),
+            }
+        }
+        types
     }
 
     /// The plug-and-play model the `cm` layer validates Connect requests against.
@@ -448,8 +483,12 @@ impl DeviceConfigBuilder {
         self.im0 = Some(im0);
         self
     }
-    /// Sets the ModuleIdentNumber for `slot`. May be called before or after declaring
-    /// the submodule. Multiple slots may use the same number.
+    /// Sets the ModuleIdentNumber of `slot` (default `0x100 + slot`). May be called
+    /// before or after declaring the submodule. Several slots may use the same number:
+    /// they are then one module type, which must have the same input and output fields
+    /// in each of them, and the GSDML describes it once (named after the lowest slot)
+    /// as allowed in all of them. [`DeviceConfigBuilder::build`] rejects `0`, a slot
+    /// that is not declared, and slots sharing a number with different fields.
     pub fn module_ident(mut self, slot: Slot, ident: u32) -> Self {
         self.module_idents.insert(slot, ident);
         self
@@ -507,6 +546,20 @@ impl DeviceConfigBuilder {
         }
         let mut submodules = self.submodules;
         submodules.sort_by_key(|s| s.slot);
+        for (slot, ident) in &self.module_idents {
+            if !submodules.iter().any(|s| s.slot == *slot) {
+                return Err(ConfigError::ModuleIdentForUnknownSlot(slot.0));
+            }
+            if *ident == 0 {
+                return Err(ConfigError::BadModuleIdent(slot.0));
+            }
+        }
+        let ident_of = |slot: Slot| {
+            self.module_idents
+                .get(&slot)
+                .copied()
+                .unwrap_or(0x100 + slot.0 as u32)
+        };
         let mut derived = Vec::with_capacity(submodules.len());
         for (i, sm) in submodules.iter().enumerate() {
             if sm.slot.0 == 0 {
@@ -528,6 +581,18 @@ impl DeviceConfigBuilder {
             });
         }
         check_total_csdu(&submodules, &derived)?;
+        for (i, sm) in submodules.iter().enumerate() {
+            let ident = ident_of(sm.slot);
+            if let Some(first) = submodules[..i].iter().find(|o| ident_of(o.slot) == ident) {
+                if first.inputs != sm.inputs || first.outputs != sm.outputs {
+                    return Err(ConfigError::ModuleIdentLayoutMismatch {
+                        ident,
+                        first: first.slot.0,
+                        second: sm.slot.0,
+                    });
+                }
+            }
+        }
         Ok(DeviceConfig {
             station_name,
             station_type: self.station_type,
@@ -961,22 +1026,73 @@ mod tests {
     fn connect_accepts_same_module_ident_in_two_slots() {
         use crate::cm::{validate, ConnectReq};
         use crate::testutil::{synthetic_connect_req, SYNTH_BLOCKS_OFF};
+        // One module type, 0x200, in slots 1 and 2; slot 3 keeps its default.
         let cfg = DeviceConfig::builder("a")
-            .module_ident(Slot(2), 0x101)
+            .module_ident(Slot(2), 0x200)
             .input(Slot(1), &[Bool])
             .input(Slot(2), &[Bool])
+            .output(Slot(3), &[Real])
+            .module_ident(Slot(1), 0x200)
             .build()
             .unwrap();
-        assert_eq!(cfg.module_ident(Slot(1)), Some(0x101));
-        assert_eq!(cfg.module_ident(Slot(2)), Some(0x101));
-        assert_eq!(cfg.module_ident(Slot(3)), None);
+        assert_eq!(cfg.module_ident(Slot(1)), Some(0x200));
+        assert_eq!(cfg.module_ident(Slot(2)), Some(0x200));
+        assert_eq!(cfg.module_ident(Slot(3)), Some(0x103));
+        assert_eq!(cfg.module_ident(Slot(4)), None);
+        assert_eq!(
+            cfg.module_types(),
+            vec![(0x200, vec![Slot(1), Slot(2)]), (0x103, vec![Slot(3)])]
+        );
         let model = cfg.model(MacAddr([0; 6]));
         let pdu = synthetic_connect_req(&model);
         let req = ConnectReq::parse(&pdu[SYNTH_BLOCKS_OFF..]).unwrap();
-        assert_eq!(req.expected.len(), 3);
-        assert_eq!(req.expected[1].apis[0].module_ident, 0x101);
-        assert_eq!(req.expected[2].apis[0].module_ident, 0x101);
+        assert_eq!(req.expected.len(), 4);
+        assert_eq!(req.expected[1].apis[0].module_ident, 0x200);
+        assert_eq!(req.expected[2].apis[0].module_ident, 0x200);
+        assert_eq!(req.expected[3].apis[0].module_ident, 0x103);
         validate(&req, &model).unwrap();
+    }
+
+    #[test]
+    fn module_ident_errors_are_reported() {
+        let e = |b: DeviceConfigBuilder| b.build().unwrap_err();
+        assert_eq!(
+            e(DeviceConfig::builder("a")
+                .input(Slot(1), &[Bool])
+                .module_ident(Slot(1), 0)),
+            ConfigError::BadModuleIdent(1)
+        );
+        assert_eq!(
+            e(DeviceConfig::builder("a")
+                .input(Slot(1), &[Bool])
+                .module_ident(Slot(2), 0x200)),
+            ConfigError::ModuleIdentForUnknownSlot(2)
+        );
+        // Same number, different fields: by an explicit number on both slots, and by
+        // an explicit number meeting another slot's default.
+        assert_eq!(
+            e(DeviceConfig::builder("a")
+                .input(Slot(1), &[Bool])
+                .input(Slot(2), &[Real])
+                .module_ident(Slot(1), 0x200)
+                .module_ident(Slot(2), 0x200)),
+            ConfigError::ModuleIdentLayoutMismatch {
+                ident: 0x200,
+                first: 1,
+                second: 2
+            }
+        );
+        assert_eq!(
+            e(DeviceConfig::builder("a")
+                .input(Slot(1), &[Bool])
+                .output(Slot(2), &[Bool])
+                .module_ident(Slot(2), 0x101)),
+            ConfigError::ModuleIdentLayoutMismatch {
+                ident: 0x101,
+                first: 1,
+                second: 2
+            }
+        );
     }
 
     #[test]

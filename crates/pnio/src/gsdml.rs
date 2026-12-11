@@ -205,11 +205,16 @@ pub fn render(cfg: &DeviceConfig, meta: &GsdmlMeta) -> String {
         max_out = max_out,
         max_data = max_data
     );
-    for s in cfg.submodules() {
+    // One module type per ModuleIdentNumber, named after its lowest slot and allowed in
+    // every slot that carries it.
+    let types = cfg.module_types();
+    for (_, slots) in &types {
+        let allowed: Vec<String> = slots.iter().map(|s| s.0.to_string()).collect();
         let _ = writeln!(
             x,
-            r#"            <ModuleItemRef ModuleItemTarget="M{n}" AllowedInSlots="{n}"/>"#,
-            n = s.slot.0
+            r#"            <ModuleItemRef ModuleItemTarget="M{n}" AllowedInSlots="{allowed}"/>"#,
+            n = slots[0].0,
+            allowed = allowed.join(" ")
         );
     }
     let _ = write!(
@@ -251,8 +256,13 @@ pub fn render(cfg: &DeviceConfig, meta: &GsdmlMeta) -> String {
     texts.push(("T_Interface".into(), "PROFINET interface".into()));
     texts.push(("T_Port1".into(), "Port 1".into()));
 
-    for s in cfg.submodules() {
-        let n = s.slot.0;
+    for (ident, slots) in &types {
+        let n = slots[0].0;
+        let s = cfg
+            .submodules()
+            .iter()
+            .find(|s| s.slot == slots[0])
+            .expect("declared slot");
         let _ = write!(
             x,
             r#"        <ModuleItem ID="M{n}" ModuleIdentNumber="0x{ident:08X}">
@@ -265,16 +275,22 @@ pub fn render(cfg: &DeviceConfig, meta: &GsdmlMeta) -> String {
             <VirtualSubmoduleItem ID="M{n}_SM" SubmoduleIdentNumber="0x00000001" MayIssueProcessAlarm="false">
               <IOData>
 "#,
-            ident = cfg.module_ident(s.slot).expect("declared slot"),
+            ident = ident,
             identity = identity
         );
         texts.push((format!("M{n}_Name"), escape(&s.name)));
         texts.push((
             format!("M{n}_Info"),
             format!(
-                "Slot {n}: {} input bytes, {} output bytes",
+                "{where_}: {} input bytes, {} output bytes",
                 cfg.input_len(s.slot).unwrap_or(0),
-                cfg.output_len(s.slot).unwrap_or(0)
+                cfg.output_len(s.slot).unwrap_or(0),
+                where_ = if slots.len() == 1 {
+                    format!("Slot {n}")
+                } else {
+                    let all: Vec<String> = slots.iter().map(|s| s.0.to_string()).collect();
+                    format!("Slots {}", all.join(", "))
+                }
             ),
         ));
         for (dir, tag, prefix) in [
@@ -557,27 +573,47 @@ mod tests {
     }
 
     #[test]
-    fn repeated_module_ident_matches_model() {
+    fn a_module_ident_shared_by_slots_is_one_module_item() {
         let cfg = DeviceConfig::builder("a")
             .input(Slot(1), &[Bool])
-            .input(Slot(2), &[Bool])
-            .module_ident(Slot(2), 0x101)
+            .submodule(Slot(2), "valve", &[Real], &[Bool])
+            .submodule(Slot(4), "valve b", &[Real], &[Bool])
+            .module_ident(Slot(2), 0x200)
+            .module_ident(Slot(4), 0x200)
             .build()
             .unwrap();
         let xml = render(&cfg, &meta());
         let doc = roxmltree::Document::parse(&xml).unwrap();
+        let attrs = |tag: &str, attr: &str| -> Vec<String> {
+            doc.descendants()
+                .filter(|n| n.has_tag_name(tag))
+                .map(|n| n.attribute(attr).unwrap().to_string())
+                .collect()
+        };
+        // One ModuleItem per number, named after the lowest slot that carries it.
+        assert_eq!(attrs("ModuleItem", "ID"), ["M1", "M2"]);
+        assert_eq!(
+            attrs("ModuleItem", "ModuleIdentNumber"),
+            ["0x00000101", "0x00000200"]
+        );
+        assert_eq!(attrs("ModuleItemRef", "ModuleItemTarget"), ["M1", "M2"]);
+        assert_eq!(attrs("ModuleItemRef", "AllowedInSlots"), ["1", "2 4"]);
+        // The device model still has one entry per slot, with the shared number.
         let model = cfg.model(crate::eth::MacAddr([0; 6]));
-        let modules: Vec<_> = doc
-            .descendants()
-            .filter(|n| n.has_tag_name("ModuleItem"))
-            .collect();
-        for (module, slot) in modules.iter().zip(&model.slots[1..]) {
-            assert_eq!(
-                module.attribute("ModuleIdentNumber"),
-                Some(format!("0x{:08X}", slot.module_ident).as_str())
-            );
-        }
-        assert_eq!(model.slots[1].module_ident, model.slots[2].module_ident);
+        let idents: Vec<u32> = model.slots[1..].iter().map(|s| s.module_ident).collect();
+        assert_eq!(idents, [0x101, 0x200, 0x200]);
+        let text = |id: &str| {
+            doc.descendants()
+                .find(|n| n.has_tag_name("Text") && n.attribute("TextId") == Some(id))
+                .and_then(|n| n.attribute("Value"))
+                .map(str::to_string)
+        };
+        assert_eq!(text("M2_Name").as_deref(), Some("valve"));
+        assert_eq!(
+            text("M2_Info").as_deref(),
+            Some("Slots 2, 4: 4 input bytes, 1 output bytes")
+        );
+        assert_eq!(text("M4_Name"), None);
     }
 
     #[test]
