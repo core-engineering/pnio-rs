@@ -15,15 +15,21 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   a NIL ARUUID 5 (was 2), an IOCR's DataLength 8 (was 5), FrameID 9 (was 6) and
   NumberOfAPIs 19 (was 15), an ExpectedSubmodule's ModuleIdentNumber 7 (was 4), a
   missing subslot 10 (was 7), SubmoduleIdentNumber 11 (was 6) and SubmoduleDataLength
-  14 (was 7), AlarmCRType 4 (was 1).
+  14 (was 7), AlarmCRType 4 (was 1). A slot the device does not have is reported against
+  SlotNumber (6) instead of the subslot, and an IOCRType other than Input or Output against
+  IOCRType (4). Numbering checked against the checking rules of IEC 61158-6-10:2023.
 - Problems with the Connect request as a whole are reported under `ErrorCode1 = 64`
-  (CMRPC) instead of being attributed to a block: a missing or duplicated
-  ARBlockReq/AlarmCRBlockReq is `WrongBlockCount` (3), an unknown block type
+  (CMRPC) instead of being attributed to a block: a duplicated ARBlockReq and a missing or
+  duplicated AlarmCRBlockReq are `WrongBlockCount` (3), an unknown block type
   `UnknownBlocks` (1), no Input or no Output CR `IOCRMissing` (2), a third CR
   `OutOfProviderConsumerOrAlarmResources` (7), and blocks that do not fit the NDR args
   `ArgsLengthInvalid` (0) — previously `(ARBlock, 0)`, `(ARBlock, 0xff)`,
-  `(IOCRBlock, 1)` and `(ARBlock, 0xfe)`. A block whose body does not parse is reported
-  against its own `BlockLength`, a bad block version against `BlockVersionHigh`/`Low`.
+  `(IOCRBlock, 1)` and `(ARBlock, 0xfe)`. A request with no ARBlockReq keeps
+  `(ARBlock, BlockType)`. A bad block version is reported against `BlockVersionHigh`/`Low`,
+  a `BlockLength` below 2 or a body too short or too long for its fields against
+  `BlockLength`, a station name that is not UTF-8 against `CMInitiatorStationName` (13) and
+  a DataDescription that is neither Input nor Output against `DataDescription` (13).
+- Every Connect rejection decided while parsing the request is logged (`warn`).
 
 ### Added
 
@@ -43,6 +49,11 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   named constants (`block_field`, `ar_field`, `iocr_field`, `expected_submodule_field`,
   `alarm_cr_field`), `CmrpcReason` and `PnioStatus::connect_reject_cmrpc` for the
   `ErrorCode1 = 64` rejections. All re-exported from `cm`.
+
+### Changed
+
+- `cm::ConnectReq::parse` returns the `PnioStatus` to answer with as its error;
+  `CmError::Reject` is gone.
 
 ## [0.2.0] — 2026-12-05
 

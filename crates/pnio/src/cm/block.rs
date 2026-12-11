@@ -254,7 +254,7 @@ impl ArBlockReq {
         let name_len = c.u16()? as usize;
         let name_bytes = c.bytes(name_len)?;
         let station_name = String::from_utf8(name_bytes.to_vec())
-            .map_err(|_| BlockError::Malformed("station name not valid utf-8"))?;
+            .map_err(|_| BlockError::Malformed(super::MALFORMED_STATION_NAME))?;
         c.finish()?;
         Ok(ArBlockReq {
             ar_type,
@@ -521,7 +521,7 @@ impl ExpectedSubmoduleBlockReq {
     fn data_description(c: &mut Cursor, expected_tag: u16) -> Result<DataDescription, BlockError> {
         let tag = c.u16()?;
         if tag != expected_tag {
-            return Err(BlockError::Malformed("data description tag"));
+            return Err(BlockError::Malformed(super::MALFORMED_DATA_DESCRIPTION));
         }
         let data_length = c.u16()?;
         // Wire order: SubmoduleDataLength, LengthIOPS, LengthIOCS.

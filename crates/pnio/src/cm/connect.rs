@@ -7,7 +7,7 @@ use super::status::{
     alarm_cr_field, ar_field, block_field, expected_submodule_field, iocr_field, CmrpcReason,
 };
 use super::{
-    ty, AlarmCrBlockReq, ArBlockReq, BlockError, BlockHeader, CmError, ConnectBlock, IocrBlockReq,
+    ty, AlarmCrBlockReq, ArBlockReq, BlockError, BlockHeader, ConnectBlock, IocrBlockReq,
     IocrObject, PnioStatus,
 };
 use crate::eth::MacAddr;
@@ -42,57 +42,60 @@ fn connect_block(block_type: u16) -> Option<ConnectBlock> {
     }
 }
 
-fn reject(status: PnioStatus) -> CmError {
-    CmError::Reject(status)
-}
-
-fn reject_cmrpc(reason: CmrpcReason) -> CmError {
-    reject(PnioStatus::connect_reject_cmrpc(reason))
+fn cmrpc(reason: CmrpcReason) -> PnioStatus {
+    PnioStatus::connect_reject_cmrpc(reason)
 }
 
 /// The status for a block header that failed to parse at `rest` (the unparsed tail of
-/// the Connect request's blocks): a bad version is reported against the block it
-/// heads (`BlockVersionHigh`/`BlockVersionLow`) when that block is one this crate
-/// knows, and as `UnknownBlocks` otherwise; a header or body that does not fit the
-/// remaining args is `ArgsLengthInvalid`.
-fn header_reject(rest: &[u8], e: BlockError) -> CmError {
-    match e {
-        BlockError::BadVersion(high, _) => {
-            let block_type = u16::from_be_bytes([rest[0], rest[1]]);
-            match connect_block(block_type) {
-                Some(block) => {
-                    let field = if high != 1 {
-                        block_field::BLOCK_VERSION_HIGH
-                    } else {
-                        block_field::BLOCK_VERSION_LOW
-                    };
-                    reject(PnioStatus::connect_reject(block, field))
-                }
-                None => reject_cmrpc(CmrpcReason::UnknownBlocks),
-            }
-        }
-        _ => reject_cmrpc(CmrpcReason::ArgsLengthInvalid),
+/// the Connect request's blocks). On a block this crate knows, a bad version is
+/// reported against `BlockVersionHigh`/`BlockVersionLow` and a `BlockLength` too small
+/// to hold the version against `BlockLength`; on any other block both are
+/// `UnknownBlocks`. A header or body that does not fit the remaining args is
+/// `ArgsLengthInvalid`.
+fn header_reject(rest: &[u8], e: BlockError) -> PnioStatus {
+    log::warn!("Connect block header does not parse: {e}");
+    let field = match e {
+        BlockError::BadVersion(high, _) if high != 1 => block_field::BLOCK_VERSION_HIGH,
+        BlockError::BadVersion(..) => block_field::BLOCK_VERSION_LOW,
+        BlockError::BadLength { declared, .. } if declared < 2 => block_field::BLOCK_LENGTH,
+        _ => return cmrpc(CmrpcReason::ArgsLengthInvalid),
+    };
+    match connect_block(u16::from_be_bytes([rest[0], rest[1]])) {
+        Some(block) => PnioStatus::connect_reject(block, field),
+        None => cmrpc(CmrpcReason::UnknownBlocks),
     }
 }
 
-/// The status for a block body that failed to parse: reported against `block`'s
-/// `BlockLength`, as the body does not hold what the block type promises (too short
-/// for its fields, or a count or tag that disagrees with the bytes that follow).
-fn body_reject(block: ConnectBlock, e: BlockError) -> CmError {
+/// The status for a block body that failed to parse. A field whose value is wrong in a
+/// block of the right length is named: the station name of an ARBlockReq, the
+/// DataDescription of an ExpectedSubmoduleBlockReq. Anything else is reported against
+/// `block`'s `BlockLength`: the body is too short or too long for its fields, or a
+/// count disagrees with the bytes that follow.
+fn body_reject(block: ConnectBlock, e: BlockError) -> PnioStatus {
     log::warn!("Connect {block:?} body does not parse: {e}");
-    reject(PnioStatus::connect_reject(block, block_field::BLOCK_LENGTH))
+    let field = match (block, &e) {
+        (ConnectBlock::ArBlock, BlockError::Malformed(super::MALFORMED_STATION_NAME)) => {
+            ar_field::STATION_NAME
+        }
+        (
+            ConnectBlock::ExpectedSubmodule,
+            BlockError::Malformed(super::MALFORMED_DATA_DESCRIPTION),
+        ) => expected_submodule_field::DATA_DESCRIPTION,
+        _ => block_field::BLOCK_LENGTH,
+    };
+    PnioStatus::connect_reject(block, field)
 }
 
 impl ConnectReq {
     /// Parse the concatenated PNIO blocks of a Connect request (no RPC header/NDR).
     /// Requires exactly one ARBlockReq and one AlarmCRBlockReq; any other known block
-    /// type is grouped, and any unknown block type is rejected. Every failure is a
-    /// [`CmError::Reject`] carrying the status to answer with: a missing or duplicated
-    /// ARBlockReq/AlarmCRBlockReq is `WrongBlockCount`, an unknown block type
-    /// `UnknownBlocks`, a header that does not fit the args `ArgsLengthInvalid`, a bad
-    /// block version `(block, BlockVersion…)` and a body that does not parse
-    /// `(block, BlockLength)`.
-    pub fn parse(blocks: &[u8]) -> Result<ConnectReq, CmError> {
+    /// type is grouped, and any unknown block type is rejected. Every failure is the
+    /// status to answer with: no ARBlockReq is `(ARBlockReq, BlockType)`, a duplicated
+    /// ARBlockReq or a missing or duplicated AlarmCRBlockReq `WrongBlockCount`, an
+    /// unknown block type `UnknownBlocks`, a header that does not fit the args
+    /// `ArgsLengthInvalid`, a bad block version `(block, BlockVersion…)` and a body that
+    /// does not parse `(block, field)` (see [`body_reject`]).
+    pub fn parse(blocks: &[u8]) -> Result<ConnectReq, PnioStatus> {
         let mut ar = None;
         let mut iocrs = Vec::new();
         let mut expected = Vec::new();
@@ -102,14 +105,18 @@ impl ConnectReq {
             let rest = &blocks[pos..];
             let (header, body) = BlockHeader::parse(rest).map_err(|e| header_reject(rest, e))?;
             pos += BlockHeader::LEN + body.len();
-            let block = match connect_block(header.block_type) {
-                Some(block) => block,
-                None => return Err(reject_cmrpc(CmrpcReason::UnknownBlocks)),
+            let Some(block) = connect_block(header.block_type) else {
+                log::warn!(
+                    "Connect holds a block of unknown type {:#06x}",
+                    header.block_type
+                );
+                return Err(cmrpc(CmrpcReason::UnknownBlocks));
             };
             match block {
                 ConnectBlock::ArBlock => {
                     if ar.is_some() {
-                        return Err(reject_cmrpc(CmrpcReason::WrongBlockCount));
+                        log::warn!("Connect holds more than one ARBlockReq");
+                        return Err(cmrpc(CmrpcReason::WrongBlockCount));
                     }
                     ar = Some(ArBlockReq::parse(body).map_err(|e| body_reject(block, e))?);
                 }
@@ -122,15 +129,24 @@ impl ConnectReq {
                 ),
                 ConnectBlock::AlarmCr => {
                     if alarm_cr.is_some() {
-                        return Err(reject_cmrpc(CmrpcReason::WrongBlockCount));
+                        log::warn!("Connect holds more than one AlarmCRBlockReq");
+                        return Err(cmrpc(CmrpcReason::WrongBlockCount));
                     }
                     alarm_cr =
                         Some(AlarmCrBlockReq::parse(body).map_err(|e| body_reject(block, e))?);
                 }
             }
         }
-        let ar = ar.ok_or_else(|| reject_cmrpc(CmrpcReason::WrongBlockCount))?;
-        let alarm_cr = alarm_cr.ok_or_else(|| reject_cmrpc(CmrpcReason::WrongBlockCount))?;
+        // The ARBlockReq heads the request: without one, the block found in its place
+        // (or nothing at all) has the wrong `BlockType`.
+        let ar = ar.ok_or_else(|| {
+            log::warn!("Connect holds no ARBlockReq");
+            PnioStatus::connect_reject(ConnectBlock::ArBlock, block_field::BLOCK_TYPE)
+        })?;
+        let alarm_cr = alarm_cr.ok_or_else(|| {
+            log::warn!("Connect holds no AlarmCRBlockReq");
+            cmrpc(CmrpcReason::WrongBlockCount)
+        })?;
         Ok(ConnectReq {
             ar,
             iocrs,
@@ -319,6 +335,14 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
         ));
     }
 
+    // Only Input (1) and Output (2) CRs are supported: any other type is reported
+    // against that CR's IOCRType, before the count checks that would misname it.
+    if req.iocrs.iter().any(|c| !matches!(c.iocr_type, 1 | 2)) {
+        return Err(PnioStatus::connect_reject(
+            ConnectBlock::IocrBlock,
+            iocr_field::IOCR_TYPE,
+        ));
+    }
     // Exactly one Input and one Output CR: none of a kind is `IOCRMissing`, more than
     // one of a kind exceeds what this device (like a legacy AR) provides.
     let input = req.iocrs.iter().find(|c| c.iocr_type == 1);
@@ -347,18 +371,22 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
     // Run before `check_iocr_data_length`: an identity or size mismatch against the
     // model is a more specific diagnosis (ExpectedSubmodule) than the data-length
     // guard's generic reject for the same missing lookup. Identity (module/submodule
-    // ident) is checked before size, per field: `ModuleIdentNumber`, then
-    // `SubslotNumber` (no such submodule), `SubmoduleIdentNumber`, and
-    // `SubmoduleDataLength` (found, but the wrong length).
+    // ident) is checked before size, per field: `SlotNumber` (no such slot),
+    // `ModuleIdentNumber`, then `SubslotNumber` (no such submodule),
+    // `SubmoduleIdentNumber`, and `SubmoduleDataLength` (found, but the wrong length).
     for block in &req.expected {
         for api in &block.apis {
-            if let Some(slot_model) = model.slots.iter().find(|s| s.slot == api.slot) {
-                if slot_model.module_ident != api.module_ident {
-                    return Err(PnioStatus::connect_reject(
-                        ConnectBlock::ExpectedSubmodule,
-                        expected_submodule_field::MODULE_IDENT,
-                    ));
-                }
+            let Some(slot_model) = model.slots.iter().find(|s| s.slot == api.slot) else {
+                return Err(PnioStatus::connect_reject(
+                    ConnectBlock::ExpectedSubmodule,
+                    expected_submodule_field::SLOT,
+                ));
+            };
+            if slot_model.module_ident != api.module_ident {
+                return Err(PnioStatus::connect_reject(
+                    ConnectBlock::ExpectedSubmodule,
+                    expected_submodule_field::MODULE_IDENT,
+                ));
             }
             for sm in &api.submodules {
                 let m = match model.find(api.slot, sm.subslot) {
@@ -593,10 +621,42 @@ mod tests {
             err,
             PnioStatus::connect_reject(
                 ConnectBlock::ExpectedSubmodule,
+                expected_submodule_field::SLOT
+            )
+        );
+        assert_eq!(err.to_u32(), 0xdb81_0306);
+        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
+        model.slots[4].submodules.clear(); // slot 4 present, its subslot 1 missing
+        let err = validate(&req(), &model).unwrap_err();
+        assert_eq!(
+            err,
+            PnioStatus::connect_reject(
+                ConnectBlock::ExpectedSubmodule,
                 expected_submodule_field::SUBSLOT
             )
         );
         assert_eq!(err.to_u32(), 0xdb81_030a);
+    }
+
+    #[test]
+    fn an_iocr_type_other_than_input_or_output_names_the_iocr_type() {
+        let model = DeviceModel::pnet_sample(DEVICE_MAC);
+        let expected = PnioStatus::connect_reject(ConnectBlock::IocrBlock, iocr_field::IOCR_TYPE);
+        assert_eq!(expected.to_u32(), 0xdb81_0204);
+        // In place of the Output CR: not "IOCR missing".
+        let mut r = req();
+        r.iocrs
+            .iter_mut()
+            .find(|c| c.iocr_type == 2)
+            .unwrap()
+            .iocr_type = 3;
+        assert_eq!(validate(&r, &model).unwrap_err(), expected);
+        // As a third CR: not "out of resources".
+        let mut r = req();
+        let mut extra = r.iocrs[0].clone();
+        extra.iocr_type = 4;
+        r.iocrs.push(extra);
+        assert_eq!(validate(&r, &model).unwrap_err(), expected);
     }
 
     #[test]
@@ -810,39 +870,35 @@ mod tests {
         let without_alarm = &b[..b.len() - ALARM_CR_BLOCK_LEN];
         assert_eq!(
             ConnectReq::parse(without_alarm).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(
-                CmrpcReason::WrongBlockCount
-            ))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::WrongBlockCount)
         );
     }
 
     #[test]
-    fn duplicated_alarm_cr_or_ar_block_is_a_wrong_block_count() {
+    fn duplicated_alarm_cr_or_ar_block_is_a_wrong_block_count_and_no_ar_block_a_block_type() {
         let b = blocks();
         let mut twice_alarm = b.clone();
         twice_alarm.extend_from_slice(&b[b.len() - ALARM_CR_BLOCK_LEN..]);
         assert_eq!(
             ConnectReq::parse(&twice_alarm).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(
-                CmrpcReason::WrongBlockCount
-            ))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::WrongBlockCount)
         );
         let ar_len = ar_block_len(&b);
         let mut twice_ar = b[..ar_len].to_vec();
         twice_ar.extend_from_slice(&b);
         assert_eq!(
             ConnectReq::parse(&twice_ar).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(
-                CmrpcReason::WrongBlockCount
-            ))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::WrongBlockCount)
         );
+        // No ARBlockReq: the block heading the request is not the one expected there.
         let without_ar = &b[ar_len..];
+        let err = ConnectReq::parse(without_ar).unwrap_err();
         assert_eq!(
-            ConnectReq::parse(without_ar).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(
-                CmrpcReason::WrongBlockCount
-            ))
+            err,
+            PnioStatus::connect_reject(ConnectBlock::ArBlock, block_field::BLOCK_TYPE)
         );
+        assert_eq!(err.to_u32(), 0xdb81_0100);
+        assert_eq!(ConnectReq::parse(&[]).unwrap_err(), err);
     }
 
     #[test]
@@ -853,7 +909,7 @@ mod tests {
         b[at..at + 2].copy_from_slice(&0x0109u16.to_be_bytes());
         assert_eq!(
             ConnectReq::parse(&b).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(CmrpcReason::UnknownBlocks))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::UnknownBlocks)
         );
     }
 
@@ -863,16 +919,12 @@ mod tests {
         // Cut inside the last block's body: its header promises more than remains.
         assert_eq!(
             ConnectReq::parse(&b[..b.len() - 4]).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(
-                CmrpcReason::ArgsLengthInvalid
-            ))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::ArgsLengthInvalid)
         );
         // Cut inside a block header.
         assert_eq!(
             ConnectReq::parse(&b[..b.len() - ALARM_CR_BLOCK_LEN + 3]).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(
-                CmrpcReason::ArgsLengthInvalid
-            ))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::ArgsLengthInvalid)
         );
     }
 
@@ -884,31 +936,25 @@ mod tests {
         high[at + 4] = 2;
         assert_eq!(
             ConnectReq::parse(&high).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject(
-                ConnectBlock::AlarmCr,
-                block_field::BLOCK_VERSION_HIGH
-            ))
+            PnioStatus::connect_reject(ConnectBlock::AlarmCr, block_field::BLOCK_VERSION_HIGH)
         );
         let mut low = b.clone();
         low[at + 5] = 1;
         assert_eq!(
             ConnectReq::parse(&low).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject(
-                ConnectBlock::AlarmCr,
-                block_field::BLOCK_VERSION_LOW
-            ))
+            PnioStatus::connect_reject(ConnectBlock::AlarmCr, block_field::BLOCK_VERSION_LOW)
         );
         // Same on a block this crate does not know: the type decides first.
         let mut unknown = low;
         unknown[at..at + 2].copy_from_slice(&0x0109u16.to_be_bytes());
         assert_eq!(
             ConnectReq::parse(&unknown).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject_cmrpc(CmrpcReason::UnknownBlocks))
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::UnknownBlocks)
         );
     }
 
     #[test]
-    fn unparsable_block_body_names_the_blocks_length_field() {
+    fn unparsable_block_body_names_the_field_or_the_blocks_length() {
         // Shorten the AlarmCRBlockReq to 10 body bytes (BlockLength 12): the header
         // is consistent with the args, but the body lacks the block's fields.
         let b = blocks();
@@ -917,10 +963,7 @@ mod tests {
         short[at + 2..at + 4].copy_from_slice(&12u16.to_be_bytes());
         assert_eq!(
             ConnectReq::parse(&short).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject(
-                ConnectBlock::AlarmCr,
-                block_field::BLOCK_LENGTH
-            ))
+            PnioStatus::connect_reject(ConnectBlock::AlarmCr, block_field::BLOCK_LENGTH)
         );
         // An ExpectedSubmoduleBlockReq whose DataDescription tag is wrong.
         let mut bad_tag = b.clone();
@@ -940,12 +983,42 @@ mod tests {
         // then the DataDescription tag at body offset 24.
         assert_eq!(exp_body[24..26], [0, 1], "first DataDescription is Input");
         bad_tag[exp_at + BlockHeader::LEN + 25] = 9;
+        let err = ConnectReq::parse(&bad_tag).unwrap_err();
         assert_eq!(
-            ConnectReq::parse(&bad_tag).unwrap_err(),
-            CmError::Reject(PnioStatus::connect_reject(
+            err,
+            PnioStatus::connect_reject(
                 ConnectBlock::ExpectedSubmodule,
-                block_field::BLOCK_LENGTH
-            ))
+                expected_submodule_field::DATA_DESCRIPTION
+            )
+        );
+        assert_eq!(err.to_u32(), 0xdb81_030d);
+        // An ARBlockReq whose station name is not UTF-8: the name is the block's last
+        // field, so its last byte is the block's.
+        let mut bad_name = b.clone();
+        bad_name[ar_block_len(&b) - 1] = 0xff;
+        let err = ConnectReq::parse(&bad_name).unwrap_err();
+        assert_eq!(
+            err,
+            PnioStatus::connect_reject(ConnectBlock::ArBlock, ar_field::STATION_NAME)
+        );
+        assert_eq!(err.to_u32(), 0xdb81_010d);
+    }
+
+    #[test]
+    fn a_block_length_below_two_names_the_blocks_length_field() {
+        let b = blocks();
+        let at = b.len() - ALARM_CR_BLOCK_LEN;
+        let mut bad = b.clone();
+        bad[at + 2..at + 4].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(
+            ConnectReq::parse(&bad).unwrap_err(),
+            PnioStatus::connect_reject(ConnectBlock::AlarmCr, block_field::BLOCK_LENGTH)
+        );
+        // On a block this crate does not know, the type decides first.
+        bad[at..at + 2].copy_from_slice(&0x0109u16.to_be_bytes());
+        assert_eq!(
+            ConnectReq::parse(&bad).unwrap_err(),
+            PnioStatus::connect_reject_cmrpc(CmrpcReason::UnknownBlocks)
         );
     }
 }

@@ -88,8 +88,12 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
   available (current values inferred from captures and p-net's public headers).
   2026-11-02: the Connect-reject `ErrorCode2` field numbering (counted from the block
   header) and the CMRPC `ErrorCode1 = 64` reasons are now per the standard's counting
-  rule; the remaining constants
+  rule, checked on 2026-12-05 against IEC 61158-6-10:2023 (Tables 682 and 686, checking
+  rules of 5.8); the remaining constants
   (`0x3d` CMDEV, PNIORW `0xB0`/`0xC3`, RPC `0x05`) are still conventions.
+  Not enforced: the ARBlockReq being the first block of the request (only its absence is
+  rejected), and the per-field checks the standard lists that this device does not make
+  (properties, timing factors, tag headers).
 - **RPC fragmentation** (multi-fragment DCE-RPC requests/responses) — implemented after a
   controller fragmented its Connect request for a device with about 30 submodules (flags1
   `0x24`, fack requested): request reassembly + `fack` (`rpc::frag`, `Cm`), fragmented

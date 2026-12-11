@@ -379,6 +379,9 @@ mod tests {
         assert_eq!(iocr_field::FRAME_ID, iocr_field::DATA_LENGTH + 1);
         assert_eq!(iocr_field::NUMBER_OF_APIS, 19);
         assert_eq!(expected_submodule_field::SUBMODULE_DATA_LENGTH, 14);
+        // LengthIOPS comes before LengthIOCS on the wire and in the numbering.
+        assert_eq!(expected_submodule_field::LENGTH_IOPS, 15);
+        assert_eq!(expected_submodule_field::LENGTH_IOCS, 16);
         assert_eq!(alarm_cr_field::MAX_ALARM_DATA_LENGTH, 10);
     }
 

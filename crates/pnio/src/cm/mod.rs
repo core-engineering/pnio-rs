@@ -46,6 +46,11 @@ use std::net::SocketAddr;
 use std::time::Instant;
 use thiserror::Error;
 
+/// [`BlockError::Malformed`] text of an ARBlockReq station name that is not UTF-8.
+pub(crate) const MALFORMED_STATION_NAME: &str = "station name not valid utf-8";
+/// [`BlockError::Malformed`] text of a DataDescription that is neither Input nor Output.
+pub(crate) const MALFORMED_DATA_DESCRIPTION: &str = "data description tag";
+
 /// Errors from parsing/serializing PNIO blocks (the 6-byte header and the per-type bodies).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum BlockError {
@@ -88,9 +93,6 @@ pub enum CmError {
     /// A PNIO block failed to parse; see [`BlockError`].
     #[error("block error: {0}")]
     Block(#[from] BlockError),
-    /// The request is well-formed but the AR/CM logic rejects it with this status.
-    #[error("connect rejected: {0:?}")]
-    Reject(PnioStatus),
 }
 
 // ---------------------------------------------------------------------------------
@@ -163,17 +165,13 @@ struct RespondCtx {
     req_last_frag: u16,
 }
 
-/// Maps a block-parsing failure to the PNIO status to answer with: `Reject(status)`
-/// carries its own status through unchanged; a `Block` error logs and falls back to
-/// `default` (the caller's per-opnum convention).
+/// Maps a block-parsing failure to the PNIO status to answer with: logs it and falls
+/// back to `default` (the caller's per-opnum convention). A Connect request does not
+/// come through here: [`ConnectReq::parse`] returns its own status.
 fn error_status(e: &CmError, default: PnioStatus) -> PnioStatus {
-    match e {
-        CmError::Reject(status) => *status,
-        CmError::Block(be) => {
-            log::warn!("PNIO block parse error: {be}");
-            default
-        }
-    }
+    let CmError::Block(be) = e;
+    log::warn!("PNIO block parse error: {be}");
+    default
 }
 
 fn respond(status: PnioStatus) -> Vec<Action> {
@@ -535,10 +533,7 @@ impl Cm {
             Some(Opnum::Connect) => {
                 let actions = match ConnectReq::parse(blocks) {
                     Ok(req) => self.ar.on(Event::ConnectReq(req), now),
-                    Err(e) => respond(error_status(
-                        &e,
-                        PnioStatus::connect_reject_cmrpc(CmrpcReason::ArgsLengthInvalid),
-                    )),
+                    Err(status) => respond(status),
                 };
                 // Remember the controller's address (PrmEnd, later on the same AR, needs
                 // it to place the ApplicationReady call, and `tick`'s retries need it with
@@ -1180,11 +1175,11 @@ mod tests {
             PnioStatus(n.status),
             PnioStatus::connect_reject(
                 ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::SUBSLOT
+                expected_submodule_field::SLOT
             )
         );
         assert_eq!(
-            n.status, 0xdb81_030a,
+            n.status, 0xdb81_0306,
             "what the controller's diagnostics decode"
         );
         assert!(blocks.is_empty());
