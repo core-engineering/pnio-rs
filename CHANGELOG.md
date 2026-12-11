@@ -6,6 +6,12 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+### Added
+
+- `IoDevice::alarm_totals()`: the alarm counters summed over every AR since the device
+  started (`alarm_stats()` restarts at each reconnect). The `typed_bringup` exit summary
+  prints these.
+
 ## [0.2.1] — 2026-12-11
 
 Connect rejections that name the right field, and one module type in several slots. Run on an

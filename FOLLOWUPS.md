@@ -475,16 +475,17 @@ Found during implementation:
 - **`tests/pdev_replay.rs` covers what the bench gave**: the switch LLDPDU, the start-up Write
   with a check, the `0xF841` / `0xF842` reads, TIA's DCP name, flash and reset. Not in it, for
   lack of a golden: a CPU LLDPDU as the peer, `0x802A` / `0x8080` read on their own.
-- **`LinkState.Port` is `unknown (0)` in PDPortDataReal.** TIA shows the port as OK; give it
-  its real value.
+- ✅ **`LinkState.Port` is `unknown (0)` in PDPortDataReal**: that is its value for a device
+  without MRP or RSTP (IEC 61158-6-10:2023 Table 829, the field is driven by the loop
+  prevention protocol). To revisit with the MRP client.
 - ✅ **"IO device failure - Differing device type" in the CPU buffer** (2026-12-11,
   `docs/bench-pnet-device.md` §6l): the CPU's wording for a device it cannot find, also
   logged with no device running. Nothing to change in the device.
 - ✅ **A correct topology on the bench** (2026-12-05, R/H pair, `docs/bench-pnet-device.md`
   §6k): with the XC-208 in the project and named accordingly, no mismatch and no alarm. An
   unnamed switch announces its MAC as Chassis ID and is a true mismatch.
-- **The `typed_bringup` exit summary counts the alarms of the last AR only.** Sum them over
-  the run.
+- ✅ **The `typed_bringup` exit summary counts the alarms of the whole run**
+  (`IoDevice::alarm_totals`), no longer those of the last AR only.
 - **Source address of RPC datagrams (issue #10)**: solved in `rpc/udp.rs` by answering each
   peer from the local address it last wrote to (`IP_PKTINFO`), which also holds when the
   address only reaches the interface after a DCP Set. Binding the socket to the device's

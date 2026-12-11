@@ -98,7 +98,7 @@ pub fn port_data_real(p: &Pdev, slot: u16, subslot: u16) -> Vec<u8> {
     align4(&mut b);
     b.extend_from_slice(&0u32.to_be_bytes()); // DomainBoundary
     b.extend_from_slice(&0u32.to_be_bytes()); // MulticastBoundary
-    b.push(0); // LinkState.Port: 0 unknown (what the 1515 puts here is capture-only)
+    b.push(0); // LinkState.Port: 0 unknown, the value without MRP/RSTP (IEC 61158-6-10 Table 829)
     b.push(if p.link_up() { 1 } else { 2 }); // LinkState.Link: 1 up, 2 down
     align4(&mut b);
     b.extend_from_slice(&1u32.to_be_bytes()); // MediaType: copper

@@ -829,6 +829,22 @@ impl IoDevice {
         }
     }
 
+    /// The alarm counters summed over every AR since the device started: those of
+    /// earlier ARs plus [`IoDevice::alarm_stats`] of the current one.
+    pub fn alarm_totals(&self) -> AlarmStats {
+        let now = self.alarm_stats();
+        let e = *self.diag.earlier.lock().unwrap_or_else(|p| p.into_inner());
+        AlarmStats {
+            sent: e.sent + now.sent,
+            acked: e.acked + now.acked,
+            retries: e.retries + now.retries,
+            unexpected_rx: e.unexpected_rx + now.unexpected_rx,
+            send_failures: e.send_failures + now.send_failures,
+            ack_timeouts: e.ack_timeouts + now.ack_timeouts,
+            rx_err_rta: e.rx_err_rta + now.rx_err_rta,
+        }
+    }
+
     /// Cumulative count of alarm frames that arrived with no alarm channel open at
     /// all (unlike [`IoDevice::alarm_stats`], not reset on reconnect).
     pub fn alarm_rx_no_channel(&self) -> u64 {

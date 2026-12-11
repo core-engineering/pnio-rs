@@ -418,7 +418,7 @@ pub fn main() {
             );
         }
     }
-    let alarm_stats = dev.alarm_stats();
+    let alarm_stats = dev.alarm_totals();
     let alarm_rx_no_channel = dev.alarm_rx_no_channel();
 
     let stats = dev.rt_stats();
@@ -556,8 +556,7 @@ fn verdict(
         s.output_publish_deferred,
         if memory_locked { "yes" } else { "no" }
     );
-    // Per-AR alarm channel counters (reset on every reconnect, per `AlarmStats`'
-    // doc) plus the one cumulative counter, `rx_no_channel`.
+    // Alarm channel counters summed over every AR of the run, plus `rx_no_channel`.
     eprintln!(
         "alarm: sent={} acked={} retries={} unexpected_rx={} send_failures={} \
          rx_err_rta={} rx_no_channel={}",

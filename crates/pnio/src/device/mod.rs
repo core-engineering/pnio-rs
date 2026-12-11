@@ -173,6 +173,9 @@ pub struct DiagShared {
     pub ack_timeouts: AtomicU64,
     /// ERR-RTA PDUs received from the controller (per AR).
     pub rx_err_rta: AtomicU64,
+    /// Sum of the per-AR counters above over the alarm channels of earlier ARs,
+    /// folded in each time a new channel opens.
+    pub earlier: Mutex<crate::alarm::AlarmStats>,
     /// Alarm frames received with no alarm channel open at all — cumulative across
     /// the `Device`'s whole lifetime, not reset per AR (unlike every other counter
     /// here).
@@ -993,6 +996,21 @@ impl<E: EthTransport, R: RpcTransport> Device<E, R> {
             .store(self.diag.problem_indicator(), Ordering::Relaxed);
     }
 
+    /// Moves the per-AR counters last published into [`DiagShared::earlier`] and
+    /// zeroes them: called when a new channel opens, so the previous AR's counts are
+    /// kept in the run's totals.
+    fn fold_alarm_stats(&self) {
+        let d = &self.diag_shared;
+        let mut e = d.earlier.lock().unwrap_or_else(|p| p.into_inner());
+        e.sent += d.sent.swap(0, Ordering::Relaxed);
+        e.acked += d.acked.swap(0, Ordering::Relaxed);
+        e.retries += d.retries.swap(0, Ordering::Relaxed);
+        e.unexpected_rx += d.unexpected_rx.swap(0, Ordering::Relaxed);
+        e.send_failures += d.send_failures.swap(0, Ordering::Relaxed);
+        e.ack_timeouts += d.ack_timeouts.swap(0, Ordering::Relaxed);
+        e.rx_err_rta += d.rx_err_rta.swap(0, Ordering::Relaxed);
+    }
+
     /// Mirrors the alarm channel's counters into [`DiagShared`]. A no-op with no
     /// channel, so the counts of a channel that just died stay readable.
     fn publish_alarm_stats(&self) {
@@ -1105,6 +1123,7 @@ impl<E: EthTransport, R: RpcTransport> Device<E, R> {
             return; // unreachable in practice: a Data notify implies a live context
         };
         self.alarm_epoch = self.alarm_epoch.wrapping_add(1);
+        self.fold_alarm_stats();
         self.alarm = Some(AlarmChannel::new(AlarmChannelConfig {
             local_ref: params.alarm_ref_local,
             remote_ref: params.alarm_ref_remote,
@@ -1525,6 +1544,10 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(replayed.len(), 1);
+        // The first AR's alarm is kept in the run's totals, the new AR counts its own.
+        let shared = dev.diag_shared();
+        assert_eq!(shared.earlier.lock().unwrap().sent, 1);
+        assert_eq!(shared.sent.load(Ordering::Relaxed), 1);
         let RtaBody::Data(RtaData::Notification(n)) = parse_frame(&replayed[0]).unwrap().body
         else {
             panic!("expected a replayed AlarmNotification")
