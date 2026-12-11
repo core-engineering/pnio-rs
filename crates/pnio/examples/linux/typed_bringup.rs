@@ -71,6 +71,30 @@ struct Args {
     /// No LLDP socket: no LLDPDUs, no neighbour, and no PDEV records
     #[arg(long = "no-lldp")]
     no_lldp: bool,
+    /// Override the ModuleIdentNumber of a slot: <slot>:<ident> (repeatable; the ident
+    /// is decimal or 0x-prefixed hexadecimal). A number the controller does not expect
+    /// makes the device reject the Connect
+    #[arg(long = "module-ident", value_parser = parse_module_ident)]
+    module_ident: Vec<(u16, u32)>,
+    /// Use the shared-module layout instead of the sample one: one module type
+    /// (ident 0x200, 2 REAL in, 8 BOOL out) in slots 1 and 2, 16 BOOL in in slot 3,
+    /// device ID 0x0002
+    #[arg(long = "shared-layout")]
+    shared_layout: bool,
+}
+
+/// `<slot>:<ident>` for `--module-ident`.
+fn parse_module_ident(s: &str) -> Result<(u16, u32), String> {
+    let (slot, ident) = s
+        .split_once(':')
+        .ok_or_else(|| format!("'{s}': expected <slot>:<ident>"))?;
+    let slot = slot.parse().map_err(|_| format!("'{s}': bad slot"))?;
+    let ident = match ident.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => ident.parse(),
+    }
+    .map_err(|_| format!("'{s}': bad ident"))?;
+    Ok((slot, ident))
 }
 
 /// One `--diag` entry, parsed and slot-validated up front (fails fast like `--csv`).
@@ -107,8 +131,27 @@ fn parse_diag_spec(s: &str) -> Result<DiagSpec, String> {
 
 /// Same builder as `gen_gsdml`'s `sample_config` (inline copy — see the module doc: each
 /// bring-up example stays standalone).
-fn sample_config(station: &str) -> DeviceConfig {
-    DeviceConfig::builder(station)
+fn sample_config(station: &str, idents: &[(u16, u32)], shared: bool) -> DeviceConfig {
+    if shared {
+        let mut b = DeviceConfig::builder(station)
+            .station_type("pnio shared module trial")
+            .im0(Im0 {
+                order_id: "PNIO-SHARED".into(),
+                ..Im0::default()
+            })
+            .identity(0xFFFF, 0x0002)
+            .min_device_interval(32)
+            .submodule(Slot(1), "io module", &[Real, Real], &[Bool; 8])
+            .submodule(Slot(2), "io module", &[Real, Real], &[Bool; 8])
+            .input(Slot(3), &[Bool; 16])
+            .module_ident(Slot(1), 0x200)
+            .module_ident(Slot(2), 0x200);
+        for (slot, ident) in idents {
+            b = b.module_ident(Slot(*slot), *ident);
+        }
+        return b.build().expect("shared config is valid");
+    }
+    let mut b = DeviceConfig::builder(station)
         .station_type("pnio sample device")
         // Same identity as `gen_gsdml`, so the I&M0 OrderID on the wire equals the GSDML's
         // `OrderNumber` (TIA displays the wire value).
@@ -121,9 +164,11 @@ fn sample_config(station: &str) -> DeviceConfig {
         .input(Slot(1), &[Real; 16])
         .input(Slot(2), &[Bool; 32])
         .output(Slot(3), &[Real; 16])
-        .output(Slot(4), &[Bool; 32])
-        .build()
-        .expect("sample config is valid")
+        .output(Slot(4), &[Bool; 32]);
+    for (slot, ident) in idents {
+        b = b.module_ident(Slot(*slot), *ident);
+    }
+    b.build().expect("sample config is valid")
 }
 
 /// Set by the SIGINT/SIGTERM handler below; the main loop polls it every 1ms.
@@ -207,7 +252,8 @@ pub fn main() {
         })
         .collect();
 
-    let cfg = sample_config(&a.station);
+    let cfg = sample_config(&a.station, &a.module_ident, a.shared_layout);
+    SHARED.store(a.shared_layout, Ordering::Relaxed);
     let dev = IoDevice::start(
         cfg,
         StartOptions {
@@ -409,6 +455,9 @@ pub fn main() {
 /// error worth reporting — everything else is passed through to the caller's
 /// rate-limited log.
 fn run_app_cycle(dev: &IoDevice) -> Result<(), ApiError> {
+    if SHARED.load(Ordering::Relaxed) {
+        return run_shared_cycle(dev);
+    }
     match dev.outputs(Slot(3)) {
         Ok(snap) => dev.with_inputs(Slot(1), |w| {
             for i in 0..16 {
@@ -429,6 +478,39 @@ fn run_app_cycle(dev: &IoDevice) -> Result<(), ApiError> {
         Err(ApiError::NoLayoutYet) => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// Set when `--shared-layout` is given.
+static SHARED: AtomicBool = AtomicBool::new(false);
+
+/// Application cycle of the shared layout. Slots 1 and 2 (the same module type): REAL 0
+/// is `1000 * slot`, REAL 1 the number of that slot's output bits that are set. Slot 3:
+/// its bits 0..8 mirror slot 1's outputs, 8..16 slot 2's.
+fn run_shared_cycle(dev: &IoDevice) -> Result<(), ApiError> {
+    let mut all = [false; 16];
+    for (k, slot) in [1u16, 2].into_iter().enumerate() {
+        let out = match dev.outputs(Slot(slot)) {
+            Ok(o) => o,
+            Err(ApiError::NoLayoutYet) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut set = 0u32;
+        for i in 0..8 {
+            let b = out.bool(i)?;
+            all[k * 8 + i] = b;
+            set += b as u32;
+        }
+        dev.with_inputs(Slot(slot), |w| {
+            w.real(0, 1000.0 * slot as f32)?;
+            w.real(1, set as f32)
+        })?;
+    }
+    dev.with_inputs(Slot(3), |w| {
+        for (i, b) in all.iter().enumerate() {
+            w.bool(i, *b)?;
+        }
+        Ok(())
+    })
 }
 
 struct Thresholds {
