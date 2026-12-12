@@ -1246,7 +1246,7 @@ The question was where the limit is, not a product need: nothing in the stack ev
 send clock, only the GSD did.
 
 Runs 1 to 8 used throwaway builds (the loop of 0.2.1, then the same with the wait as an
-environment switch); run 9 is the option as merged, `RtOptions::busy_wait`
+environment switch); runs 9 and 10 are the option as merged, `RtOptions::busy_wait`
 (`typed_bringup --busy-wait-us`). All times in µs.
 
 | # | Run | Ticks | Missed / watchdog | Lateness p50 / p99 / p99.99 / max | Work max | `rx_interval` p99.99 / max |
@@ -1261,7 +1261,8 @@ environment switch); run 9 is the option as merged, `RtOptions::busy_wait`
 | 7 | Wait 80, 1000 DCP Identify per second sent from the edge itself (120 s) | 589 428 | 0 / 0 | 0 / 15 / 43 / 141.5 | 123.0 | 330 / 365.5 |
 | 7b | No wait, same storm | 589 403 | 0 / 0 | 45 / 77 / 106 / 159.4 | 135.1 | 327 / 356.6 |
 | 8 | Wait 80, 1 h, idle | 14 392 681 | 0 / 0 | 0 / 13 / 16 / 67.8 | 108.6 | 305 / 334.6 |
-| 9 | `--busy-wait-us 80` as merged | _to run_ | | | | |
+| 9 | `--busy-wait-us 80` as merged, 10 min | 2 388 730 | 0 / 0 | 0 / 14 / 16 / 45.4 | 88.7 | 303 / 332.7 |
+| 10 | Same with `--app-period-us 250`, 2 min | 469 457 | 0 / 0 | 0 / 14 / 16 / 41.4 | 67.4 | 304 / 321.2 |
 
 On the wire (60 s capture on the edge, run 1's binary, software timestamps): the cycle counter
 steps by 8 on every frame both ways, no frame missing; interval between frames p50 250,
@@ -1284,8 +1285,10 @@ Findings:
   the send path; not investigated. The storm was sent by the edge on the same interface, which
   loads that path more than a storm from the network would.
 - Not tried: `idle=poll`, `PACKET_MMAP`, `SO_BUSY_POLL`, launch-time transmission by the NIC.
-- Not looked at: the CPU's diagnostic buffer, and the same runs with the application loop
-  brought down to the cycle.
+- **An application loop at the cycle's own period changes nothing for the RT thread**
+  (run 10): same lateness; the image is busier (inputs reused 282 times and outputs
+  deferred 669 times in 2 min, against 622 and 1108 in the 10 min of run 9).
+- Not looked at: the CPU's diagnostic buffer.
 
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis
