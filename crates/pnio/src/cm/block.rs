@@ -32,6 +32,8 @@ pub mod ty {
     pub const IOCR_BLOCK_RES: u16 = 0x8102;
     /// AlarmCRBlockRes — this device's alarm CR parameters (Connect response).
     pub const ALARM_CR_BLOCK_RES: u16 = 0x8103;
+    /// ModuleDiffBlock — the slots and subslots that differ from the controller's expectation (Connect response).
+    pub const MODULE_DIFF_BLOCK: u16 = 0x8104;
     /// ARServerBlockRes — this device's station name (Connect response).
     pub const AR_SERVER_BLOCK_RES: u16 = 0x8106;
     /// IODWriteResHeader — the answer to one write record (Write response).

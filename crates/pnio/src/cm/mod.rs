@@ -6,6 +6,7 @@ pub mod ar;
 pub mod block;
 pub mod connect;
 pub mod control;
+pub mod diff;
 pub mod model;
 pub mod records;
 pub mod status;
@@ -21,6 +22,7 @@ pub use block::{
 };
 pub use connect::{build_connect_res, validate, ArParams, ConnectReq, IocrParams};
 pub use control::{app_ready_req, cmd, prm_end_done, release_done, ControlBlock};
+pub use diff::{write_module_diff_block, ModuleDiff, ModuleState, SubmoduleDiff, SubmoduleState};
 pub use model::{DeviceModel, SlotModel, SubmoduleModel};
 pub use records::{
     build_read_res, read_record, write_im_record, write_pdev_record, ReadReq, RecordCtx,
