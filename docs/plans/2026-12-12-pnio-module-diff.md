@@ -512,7 +512,7 @@ fn without_slot_leaves_the_slot_out_of_both_sample_configs() {
 **Files:**
 - Modify: `docs/bench-pnet-device.md` (new section `6n. HIL — ModuleDiffBlock`, before `7. Next steps`)
 
-Not automatable end to end: the binary needs `setcap` on the edge (the bench operator), and what TIA shows is read by her. The 1515 carries `PnioBenchFast` (slots 1-4: REAL×16 in, BOOL×32 in, REAL×16 out, BOOL×32 out).
+Not automatable end to end: the binary needs `setcap` on the edge (the bench operator), and what TIA shows is read by the operator. The 1515 carries `PnioBenchFast` (slots 1-4: REAL×16 in, BOOL×32 in, REAL×16 out, BOOL×32 out).
 
 - [ ] **Step 1:** Build the release example, copy it to the bench edge (`~/bench/typed_bringup-diff`), ask the bench operator for the `setcap`.
 - [ ] **Step 2: Nominal regression.** Same arguments as run c1 of §6m, 2 min, with a capture. Expected: PASS verdict, no `0x8104` block in the Connect response nor in the ApplicationReady, "no module difference" in the summary.

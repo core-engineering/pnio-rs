@@ -1290,6 +1290,47 @@ Findings:
   deferred 669 times in 2 min, against 622 and 1108 in the 10 min of run 9).
 - Not looked at: the CPU's diagnostic buffer.
 
+## 6n. HIL — ModuleDiffBlock (2026-12-12)
+
+Same bench and project as §6m (S7-1515, FW V2.9.9, TIA V21, X1 at 250 µs; slots 1-4 are
+REAL×16 in, BOOL×32 in, REAL×16 out, BOOL×32 out). Device: `typed_bringup` of the
+`ModuleDiffBlock` work (`docs/design/2026-12-12-pnio-module-diff-design.md`), with
+`--busy-wait-us 80`. The start of each run was captured. Times in µs.
+
+| # | Device started with | Result |
+|---|---|---|
+| 1 | nothing more (nominal) | ✓ AR in `Data` 3 s after start; no `0x8104` block anywhere in the capture; every status byte of the device's frame `0x80`. 120 s: 469 402 cycles, 0 missed tick, 0 watchdog expiry, lateness p99.99 18 / max 58.0. PASS |
+| 2 | `--module-ident 2:0x1ff` (the project expects `0x102`) | ✓ AR in `Data` 3 s after start (0.2.1 refused this Connect every 1.5 s, §6l). The block is in the Connect response and in the ApplicationReady, identical: slot 2, ModuleIdentNumber `0x1ff`, ModuleState 3, one submodule, SubmoduleState `0x9000`. Frame of the same length as the nominal one; slot 2's IOPS `0x40`, the others `0x80`. 202 s: 797 508 cycles, 0 missed tick, 0 watchdog expiry, lateness p99.99 16 / max 48.9. PASS |
+| 3 | `--without-slot 2` | ✓ Same, with ModuleState 0, ModuleIdentNumber 0 and no submodule entry (`BlockLength` 20). Slot 2's IOPS `0x40`. 125 s: 488 684 cycles, 0 missed tick, 0 watchdog expiry, lateness p99.99 17 / max 43.9. PASS |
+
+### What TIA and the CPU say
+
+- **Run 2.** Online, the device carries the maintenance/fault mark, `in2` is marked as
+  differing, `in1`, `out3` and `out4` are green; the CPU's ERROR LED flashes. Diagnostic
+  status of `in2`: "Module exists. Input/output data not available.", message "Hardware
+  component not available due to type mismatch". Diagnostic buffer, on connection: "IO device
+  failure - (missing/incorrect HW components indicated)" as an *outgoing* event (the device
+  is back, with a difference indicated), then "Hardware component not available due to type
+  mismatch" for `pnio-dev / in2` (event ID `16#02:3955`).
+- **Run 3.** Same picture, with `in2` shown as missing. Diagnostic status of `in2`: "Not
+  reachable", message "Hardware component removed or missing". Diagnostic buffer: the same
+  outgoing device-failure event, then "Hardware component removed or missing" for
+  `pnio-dev / in2` (event ID `16#02:3951`); the type-mismatch event of run 2 went out when
+  that run's AR ended.
+
+### Findings
+
+- **The engineering tool names the module**, where 0.2.1 gave "Unsupported device
+  configuration" for the whole device (§6l).
+- **"Substitute" (ModuleState 3) is read as a type mismatch** by TIA V21: no need for "wrong
+  module" (1).
+- **BAD coded "detected by IO device" (`0x40`) is accepted**: the AR stays up and the other
+  slots exchange.
+- **Nothing changes for the cyclic path**: the lateness figures are those of §6m's runs 9
+  and 10.
+- Not run: a data-length difference with matching identities (it needs a second GSD); a
+  differing output module; a differing DAP; how Wireshark decodes the block.
+
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis
 (L2-pair isolation) are all done**. `examples/rt_bringup` holds a 1 ms PROFINET update time

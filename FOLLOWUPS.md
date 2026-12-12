@@ -531,15 +531,18 @@ Found during implementation:
 ## From the ModuleDiffBlock work
 
 Design: `docs/design/2026-12-12-pnio-module-diff-design.md`. Unit- and device-tested with mock
-transports; the bench runs it lists (`--module-ident 2:0x1ff`, `--without-slot 2`, the nominal
-project) are still to do, and they are what checks the three calls below.
+transports, then run on the bench on 2026-12-12 (`docs/bench-pnet-device.md` §6n): nominal
+project, `--module-ident 2:0x1ff`, `--without-slot 2`.
 
-Calls made in the design, to check on the bench:
+Calls made in the design:
 
-- **"Substitute" (3) rather than "wrong module" (1)** for a differing ModuleIdentNumber, as
-  Table 652 advises. If TIA reads it badly, switch to 1.
-- **BAD status coded "detected by IO device"** (`0x40`) on the differing submodules.
-- **A data-length difference with matching identities is reported as "wrong"** (`0x9000`).
+- ✅ **"Substitute" (3) rather than "wrong module" (1)** for a differing ModuleIdentNumber, as
+  Table 652 advises: TIA V21 reads it as a type mismatch on the module (§6n).
+- ✅ **BAD status coded "detected by IO device"** (`0x40`) on the differing submodules:
+  accepted by the S7-1515, the other slots exchange (§6n).
+- **A data-length difference with matching identities is reported as "wrong"** (`0x9000`):
+  not run on the bench (it needs a second GSD). Nor were a differing output module and a
+  differing DAP.
 
 Left out on purpose, still open:
 
