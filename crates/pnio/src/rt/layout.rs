@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use super::engine::{IOXS_BAD_BY_DEVICE, IOXS_GOOD};
 use super::CYCLE_UNIT;
-use crate::cm::{ArParams, DeviceModel, IocrParams};
+use crate::cm::{ArParams, DeviceModel, ExpectedIo, IocrParams};
 
 /// One IO data object inside a CR's C-SDU: payload bytes plus its trailing IOPS byte.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,10 +20,14 @@ pub struct IoObject {
     pub subslot: u16,
     /// Byte offset of the payload in the CR's C-SDU.
     pub data_off: usize,
-    /// Payload length in bytes (the submodule's input or output length, per [`CrLayout`]'s direction).
+    /// Payload length in bytes: the controller's expected input or output length, per
+    /// [`CrLayout`]'s direction.
     pub data_len: usize,
     /// Byte offset of the trailing IOPS (IO Provider Status) byte, always `data_off + data_len`.
     pub iops_off: usize,
+    /// The IOPS byte this device sends at `iops_off`: [`IOXS_GOOD`] when the submodule
+    /// matches the controller's expectation, else [`IOXS_BAD_BY_DEVICE`].
+    pub iops: u8,
 }
 
 /// One IOCS object inside a CR's C-SDU (a submodule with no data in this direction,
@@ -35,6 +40,9 @@ pub struct CsObject {
     pub subslot: u16,
     /// Byte offset of the IOCS (IO Consumer Status) byte in the CR's C-SDU.
     pub iocs_off: usize,
+    /// The IOCS byte this device sends at `iocs_off`: [`IOXS_GOOD`] when the submodule
+    /// matches the controller's expectation, else [`IOXS_BAD_BY_DEVICE`].
+    pub iocs: u8,
 }
 
 /// The flat serialization table for one Communication Relationship (input or output).
@@ -72,9 +80,11 @@ pub struct Cell {
     pub input_len: usize,
     /// The submodule's output length in bytes, from the device model.
     pub output_len: usize,
-    /// `data_off` in the input CR, if this submodule has an IO data object there.
+    /// `data_off` in the input CR, if this submodule has an IO data object there and
+    /// matches the controller's expectation.
     pub input_off: Option<usize>,
-    /// `data_off` in the output CR, if this submodule has an IO data object there.
+    /// `data_off` in the output CR, if this submodule has an IO data object there and
+    /// matches the controller's expectation.
     pub output_off: Option<usize>,
 }
 
@@ -92,7 +102,7 @@ pub struct Layout {
 /// Errors building a `Layout` from an AR's parameters against a `DeviceModel`.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LayoutError {
-    /// An IO data or IOCS object referenced a slot/subslot the device model has no submodule for.
+    /// An IO data or IOCS object referenced a slot/subslot absent from the AR's expected submodules.
     #[error("unknown submodule at slot {slot}, subslot {subslot:#06x}")]
     UnknownSubmodule {
         /// Slot named by the object.
@@ -124,7 +134,7 @@ pub enum LayoutError {
     },
 }
 
-/// Which side of the AR a CR carries data for: which model length (`input_len` vs
+/// Which side of the AR a CR carries data for: which expected length (`input_len` vs
 /// `output_len`) its IO data objects use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dir {
@@ -134,17 +144,24 @@ enum Dir {
 
 impl Layout {
     /// Build the C-SDU plan for both CRs of `params` against `model`.
+    ///
+    /// Objects take their lengths and status bytes from `params.expected` (the frame is
+    /// laid out as the controller expects it); `cells` follow `model`, with an offset
+    /// only for a submodule that matches the controller's expectation.
     pub fn from_ar(params: &ArParams, model: &DeviceModel) -> Result<Layout, LayoutError> {
-        let input_cr = build_cr(&params.input_cr, model, Dir::Input)?;
-        let output_cr = build_cr(&params.output_cr, model, Dir::Output)?;
+        let input_cr = build_cr(&params.input_cr, &params.expected, Dir::Input)?;
+        let output_cr = build_cr(&params.output_cr, &params.expected, Dir::Output)?;
 
         let mut cells = Vec::new();
         for slot in &model.slots {
             for sm in &slot.submodules {
+                let exchanged = find_expected(&params.expected, slot.slot, sm.subslot)
+                    .is_some_and(|e| e.exchanged);
                 let find_off = |cr: &CrLayout| {
                     cr.objects
                         .iter()
                         .find(|o| o.slot == slot.slot && o.subslot == sm.subslot)
+                        .filter(|_| exchanged)
                         .map(|o| o.data_off)
                 };
                 cells.push(Cell {
@@ -166,6 +183,22 @@ impl Layout {
     }
 }
 
+/// The expected submodule at `(slot, subslot)`, if any.
+fn find_expected(expected: &[ExpectedIo], slot: u16, subslot: u16) -> Option<&ExpectedIo> {
+    expected
+        .iter()
+        .find(|e| e.slot == slot && e.subslot == subslot)
+}
+
+/// The IOxS byte this device sends for `e`: GOOD if exchanged, else BAD by device.
+fn ioxs(e: &ExpectedIo) -> u8 {
+    if e.exchanged {
+        IOXS_GOOD
+    } else {
+        IOXS_BAD_BY_DEVICE
+    }
+}
+
 /// Mark `[off, off + len)` as occupied in `occupied`, or fail if any of those bytes
 /// are already taken by another object.
 fn mark(
@@ -184,9 +217,10 @@ fn mark(
     Ok(())
 }
 
-/// Build one CR's `CrLayout`: cycle timing plus its IO data and IOCS objects, each
-/// checked to fit inside `data_length` and not overlap another object.
-fn build_cr(cr: &IocrParams, model: &DeviceModel, dir: Dir) -> Result<CrLayout, LayoutError> {
+/// Build one CR's `CrLayout`: cycle timing plus its IO data and IOCS objects, with the
+/// lengths and status bytes of their `expected` submodule, each checked to fit inside
+/// `data_length` and not overlap another object.
+fn build_cr(cr: &IocrParams, expected: &[ExpectedIo], dir: Dir) -> Result<CrLayout, LayoutError> {
     let data_length = cr.data_length as usize;
     let cycle_step =
         cr.send_clock_factor
@@ -204,15 +238,15 @@ fn build_cr(cr: &IocrParams, model: &DeviceModel, dir: Dir) -> Result<CrLayout, 
     let mut occupied = vec![false; data_length];
     let mut objects = Vec::with_capacity(cr.io_data.len());
     for obj in &cr.io_data {
-        let sm = model
-            .find(obj.slot, obj.subslot)
-            .ok_or(LayoutError::UnknownSubmodule {
+        let e = find_expected(expected, obj.slot, obj.subslot).ok_or(
+            LayoutError::UnknownSubmodule {
                 slot: obj.slot,
                 subslot: obj.subslot,
-            })?;
+            },
+        )?;
         let len = match dir {
-            Dir::Input => sm.input_len,
-            Dir::Output => sm.output_len,
+            Dir::Input => e.input_len,
+            Dir::Output => e.output_len,
         } as usize;
         let data_off = obj.frame_offset as usize;
         let iops_off = data_off + len;
@@ -233,11 +267,18 @@ fn build_cr(cr: &IocrParams, model: &DeviceModel, dir: Dir) -> Result<CrLayout, 
             data_off,
             data_len: len,
             iops_off,
+            iops: ioxs(e),
         });
     }
 
     let mut iocs = Vec::with_capacity(cr.iocs.len());
     for obj in &cr.iocs {
+        let e = find_expected(expected, obj.slot, obj.subslot).ok_or(
+            LayoutError::UnknownSubmodule {
+                slot: obj.slot,
+                subslot: obj.subslot,
+            },
+        )?;
         let iocs_off = obj.frame_offset as usize;
         let end = iocs_off + 1;
         if end > data_length {
@@ -253,6 +294,7 @@ fn build_cr(cr: &IocrParams, model: &DeviceModel, dir: Dir) -> Result<CrLayout, 
             slot: obj.slot,
             subslot: obj.subslot,
             iocs_off,
+            iocs: ioxs(e),
         });
     }
 
@@ -374,12 +416,82 @@ mod tests {
             Layout::from_ar(&params, &model),
             Err(LayoutError::OutOfBounds { .. })
         ));
-        let mut model2 = model.clone();
-        model2.slots.pop();
-        let params = validate(&req, &model).unwrap();
+        let mut params = validate(&req, &model).unwrap();
+        params.expected.retain(|e| e.slot != 4);
         assert!(matches!(
-            Layout::from_ar(&params, &model2),
+            Layout::from_ar(&params, &model),
             Err(LayoutError::UnknownSubmodule { slot: 4, .. })
         ));
+    }
+
+    fn layout_with(mutate: impl FnOnce(&mut DeviceModel)) -> Layout {
+        let mut model = DeviceModel::pnet_sample(MAC);
+        mutate(&mut model);
+        let req = ConnectReq::parse(&golden("connect_req")[142..]).unwrap();
+        Layout::from_ar(&validate(&req, &model).unwrap(), &model).unwrap()
+    }
+
+    #[test]
+    fn a_matching_layout_is_good_everywhere() {
+        let l = layout();
+        assert!(l.input_cr.objects.iter().all(|o| o.iops == 0x80));
+        assert!(l.input_cr.iocs.iter().all(|c| c.iocs == 0x80));
+    }
+
+    #[test]
+    fn a_differing_submodule_keeps_the_controllers_length_and_is_bad() {
+        let l = layout_with(|m| m.slots[4].submodules[0].input_len = 4);
+        assert_eq!(l.input_cr.data_length, 40);
+        let o = l.input_cr.objects.iter().find(|o| o.slot == 4).unwrap();
+        assert_eq!(
+            (o.data_off, o.data_len, o.iops_off, o.iops),
+            (9, 8, 17, 0x40)
+        );
+        let c = l.input_cr.iocs.iter().find(|c| c.slot == 4).unwrap();
+        assert_eq!((c.iocs_off, c.iocs), (18, 0x40));
+        assert_eq!(
+            l.input_cr.objects.iter().filter(|o| o.iops != 0x80).count(),
+            1
+        );
+        assert_eq!(l.input_cr.iocs.iter().filter(|c| c.iocs != 0x80).count(), 1);
+        let cell = l.cells.iter().find(|c| c.slot == 4).unwrap();
+        assert_eq!(
+            (cell.input_len, cell.input_off, cell.output_off),
+            (4, None, None)
+        );
+        let other = l.cells.iter().find(|c| c.slot == 3).unwrap();
+        assert_eq!((other.input_off, other.output_off), (Some(6), Some(7)));
+    }
+
+    #[test]
+    fn a_missing_module_leaves_no_cell_and_bad_status() {
+        let l = layout_with(|m| {
+            m.slots.pop();
+        });
+        assert_eq!(l.cells.len(), 6);
+        assert_eq!(
+            l.input_cr
+                .objects
+                .iter()
+                .find(|o| o.slot == 4)
+                .unwrap()
+                .iops,
+            0x40
+        );
+    }
+
+    #[test]
+    fn a_wholly_different_device_is_bad_everywhere_and_has_no_offsets() {
+        let l = layout_with(|m| {
+            for s in &mut m.slots {
+                s.module_ident ^= 0x1000;
+            }
+        });
+        assert!(l.input_cr.objects.iter().all(|o| o.iops == 0x40));
+        assert!(l.input_cr.iocs.iter().all(|c| c.iocs == 0x40));
+        assert!(l
+            .cells
+            .iter()
+            .all(|c| c.input_off.is_none() && c.output_off.is_none()));
     }
 }

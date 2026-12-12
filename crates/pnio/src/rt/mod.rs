@@ -13,7 +13,8 @@ pub mod runner;
 pub mod sched;
 
 pub use engine::{
-    DropReason, RtEngine, RtStats, RxVerdict, StatsSnapshot, WatchdogVerdict, IOXS_BAD, IOXS_GOOD,
+    DropReason, RtEngine, RtStats, RxVerdict, StatsSnapshot, WatchdogVerdict, IOXS_BAD,
+    IOXS_BAD_BY_DEVICE, IOXS_GOOD,
 };
 pub use frame::{
     frame_len, DataStatus, FrameError, RtFrame, APDU_LEN, CSDU_MIN, CYCLE_UNIT, TCI_RT,

@@ -18,6 +18,9 @@ use crate::eth::MacAddr;
 pub const IOXS_GOOD: u8 = 0x80;
 /// IOxS byte meaning "bad".
 pub const IOXS_BAD: u8 = 0x00;
+/// IOxS byte meaning "bad, detected by the device": sent for a submodule that differs
+/// from the controller's expectation.
+pub const IOXS_BAD_BY_DEVICE: u8 = 0x40;
 
 /// Why a received frame was dropped outright (parsed, but unusable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,8 +250,10 @@ impl RtEngine {
 
     /// Produce our provider frame for this tick. `inputs` is the full input-CR C-SDU
     /// image (`input_cr.data_length` bytes); the engine copies each object's slice into
-    /// the TX C-SDU and stamps IOPS GOOD everywhere. IOCS = our consumer status for the
-    /// controller's outputs: GOOD for every plugged submodule; independent of the
+    /// the TX C-SDU and stamps each object's precomputed IOPS ([`IOXS_GOOD`], or
+    /// [`IOXS_BAD_BY_DEVICE`] for a submodule that differs from the controller's
+    /// expectation). IOCS = our consumer status for the controller's outputs, also
+    /// precomputed per object: GOOD for every matching submodule; independent of the
     /// received IOPS (the S7-1500 sends IOPS BAD until the device acknowledges
     /// consumption — mirroring would deadlock). Advances the cycle counter by
     /// `cycle_step * expirations` before writing it. Data status is
@@ -261,10 +266,10 @@ impl RtEngine {
         for obj in &cr.objects {
             self.tx_csdu[obj.data_off..obj.data_off + obj.data_len]
                 .copy_from_slice(&inputs[obj.data_off..obj.data_off + obj.data_len]);
-            self.tx_csdu[obj.iops_off] = IOXS_GOOD;
+            self.tx_csdu[obj.iops_off] = obj.iops;
         }
         for cs in &cr.iocs {
-            self.tx_csdu[cs.iocs_off] = IOXS_GOOD;
+            self.tx_csdu[cs.iocs_off] = cs.iocs;
         }
 
         self.cycle_counter = self
@@ -471,6 +476,45 @@ mod tests {
             Arc::new(RtStats::default()),
             Arc::new(AtomicBool::new(false)),
         )
+    }
+
+    fn engine_with(mutate: impl FnOnce(&mut DeviceModel)) -> RtEngine {
+        let mut model = DeviceModel::pnet_sample(DEV);
+        mutate(&mut model);
+        let req = ConnectReq::parse(&golden("connect_req")[142..]).unwrap();
+        let params = validate(&req, &model).unwrap();
+        RtEngine::new(
+            Layout::from_ar(&params, &model).unwrap(),
+            DEV,
+            CPU,
+            Arc::new(RtStats::default()),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    #[test]
+    fn differing_submodules_are_sent_bad_and_the_others_good() {
+        let mut e = engine_with(|m| m.slots[4].submodules[0].input_len = 4);
+        let inputs = [0u8; 40];
+        let out = e.on_tick(1, &inputs).to_vec();
+        assert_eq!((out[RT_CSDU_OFF + 17], out[RT_CSDU_OFF + 18]), (0x40, 0x40));
+        for off in [0, 1, 2, 4, 5, 7, 8] {
+            assert_eq!(out[RT_CSDU_OFF + off], IOXS_GOOD, "status at {off}");
+        }
+        assert_eq!(&out[RT_CSDU_OFF + 9..RT_CSDU_OFF + 17], [0u8; 8]);
+    }
+
+    #[test]
+    fn a_wholly_different_device_ticks_without_panic() {
+        let mut e = engine_with(|m| {
+            for s in &mut m.slots {
+                s.module_ident ^= 0x1000;
+            }
+        });
+        let out = e.on_tick(1, &[0u8; 40]).to_vec();
+        for off in [0, 1, 2, 4, 5, 7, 8, 17, 18] {
+            assert_eq!(out[RT_CSDU_OFF + off], 0x40, "status at {off}");
+        }
     }
 
     #[test]
