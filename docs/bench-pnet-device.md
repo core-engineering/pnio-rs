@@ -189,7 +189,7 @@ instead:
 ```bash
 . "$HOME/.cargo/env" && rustup target add x86_64-unknown-linux-musl
 cargo build --release --example ar_bringup --target x86_64-unknown-linux-musl
-scp target/x86_64-unknown-linux-musl/release/examples/ar_bringup maintenance@192.168.1.21:bench/
+scp target/x86_64-unknown-linux-musl/release/examples/ar_bringup <user>@<edge>:bench/
 ```
 The AF_PACKET/UDP raw-socket capabilities do not survive a `scp` (they are file
 attributes, not part of the file content) — `setcap` must be **re-applied after every
@@ -272,7 +272,7 @@ instead of relying on the acyclic `Read 0xfbff` keep-alive.
 **Build, copy, `setcap`** — same musl cross-build as §6c (edge glibc 2.41 < build host):
 ```bash
 . "$HOME/.cargo/env" && cargo build --release --example rt_bringup --target x86_64-unknown-linux-musl
-scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup maintenance@192.168.1.21:bench/
+scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup <user>@<edge>:bench/
 sudo /usr/sbin/setcap cap_net_raw,cap_net_admin,cap_sys_nice+eip /home/maintenance/bench/rt_bringup
 ```
 `cap_sys_nice` is new vs `ar_bringup`: it lets `--rt-priority` set `SCHED_FIFO` without root.

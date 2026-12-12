@@ -52,10 +52,10 @@ facing the PLC — never re-address it, it is also a NAT gateway leg).
 
 ## Install
 
-From the workstation, with the edge reachable as `maintenance@192.168.1.21`:
+From the workstation, with the edge reachable as `<user>@<edge>`:
 
 ```
-scp bench/*.sh bench/*.service maintenance@192.168.1.21:~/bench/
+scp bench/*.sh bench/*.service <user>@<edge>:~/bench/
 ```
 
 On the edge:
@@ -88,7 +88,7 @@ The edge is `musl`-only (no glibc toolchain maintained there):
 
 ```
 cargo build --release --target x86_64-unknown-linux-musl --example rt_bringup
-scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup maintenance@192.168.1.21:~/bench/
+scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup <user>@<edge>:~/bench/
 ```
 
 Remember to re-run the `setcap` line for `rt_bringup` above after this `scp`.

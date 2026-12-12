@@ -33,7 +33,7 @@ Tasks 2 and 15 were written for a 1515-2 PN on a direct cable. The bench is now 
 | P0.3 | edge `eno2` | 100 |
 | P0.4 | free | none |
 | P0.5, P0.6 | CPU1 X2, 192.168.1.201; CPU2 X2, 192.168.1.202 | 1 |
-| P0.7 | edge `eno1`, 192.168.1.21 | 1 |
+| P0.7 | edge `eno1`, management address | 1 |
 | P0.8 | CPL to the office and TIA, 192.168.1.10 | 1 |
 
 System addresses: 172.16.2.203 on X1, 192.168.1.203 on X2.
@@ -183,7 +183,7 @@ docs/pdev-golden-frames.md (create), docs/gsdml.md, docs/bench-pnet-device.md §
 - [ ] **Step 1: Create the worktree**
 
 ```bash
-cd /mnt/c/Users/martinc8/projects/203-profinet-rt
+cd <repository root>
 git worktree add .worktrees/feat-pdev-lldp-dcp -b feat/pdev-lldp-dcp main
 cd .worktrees/feat-pdev-lldp-dcp
 cargo test -p pnio 2>&1 | tail -3
@@ -349,7 +349,7 @@ sudo ~/bench/typed_bringup-plan8 --iface eno2 --ip 172.16.2.10 --net-store ~/ben
 
 After `dcp-name` and the two resets, give the name back with TIA before the next step, and delete `~/bench/pnio-net` if the restart keeps a stale identity.
 
-Copy the campaign to the workstation: `scp -r maintenance@192.168.1.21:bench/captures/plan8-<YYYYMMDD> captures/`.
+Copy the campaign to the workstation: `scp -r <user>@<edge>:bench/captures/plan8-<YYYYMMDD> captures/`.
 
 - [ ] **Step 3: Extract the goldens**
 

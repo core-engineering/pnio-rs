@@ -892,7 +892,7 @@ Run: `cargo test -p profinet-rt --test rt_replay` → 1 passed. (`Device::ar_par
   - State-change logging as in `ar_bringup`; `AbortReason::RtWatchdog` shows up through the same callback.
   - Build: `cargo build --example rt_bringup && cargo clippy --all-targets -- -D warnings && cargo fmt --all --check`.
 
-- [ ] **Step 3: Edge build + copy (no run)**: `cargo build --release --example rt_bringup --target x86_64-unknown-linux-musl`, `scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup maintenance@192.168.1.21:bench/rt_bringup`, verify `ssh -o BatchMode=yes maintenance@192.168.1.21 '~/bench/rt_bringup --help'`. **Do not run it against the interface, do not touch `pn_dev`, no sudo.**
+- [ ] **Step 3: Edge build + copy (no run)**: `cargo build --release --example rt_bringup --target x86_64-unknown-linux-musl`, `scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup <user>@<edge>:bench/rt_bringup`, verify `ssh -o BatchMode=yes <user>@<edge> '~/bench/rt_bringup --help'`. **Do not run it against the interface, do not touch `pn_dev`, no sudo.**
 
 - [ ] **Step 4: Commit** `git add crates/profinet-rt/tests/rt_replay.rs crates/profinet-rt/examples/rt_bringup.rs && git commit -m "feat: rt_bringup example (mirror/echo application) + cyclic replay test"`
 

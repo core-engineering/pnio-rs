@@ -6,7 +6,7 @@
 
 **Architecture:** The crate's RT thread (`rt::runner`) keeps its Plan 4 structure; this plan removes its last allocation (`recv_into` into a fixed buffer), moves the raw scheduling syscalls into a public `rt::sched` module (adds `mlockall`), attaches a classic BPF filter to each `AF_PACKET` socket (`eth::bpf`), and adds three 1 µs-bin histograms to `RtStats` (`rt::hist`). `examples/rt_bringup.rs` gains CSV output and a threshold verdict. `bench/` holds the edge tuning script, systemd unit, load and campaign scripts.
 
-**Tech Stack:** Rust 1.96 (workspace toolchain), `libc` (raw syscalls, `sock_filter`), `nix` (existing), no new dependencies. Bash scripts on Debian 13 (`ethtool`, `chrt`, `rt-tests`, `stress-ng`, `tcpdump`). Bench: edge `lab-server` 192.168.1.21 (`eno2` 172.16.2.10 ↔ CPU 1515-2 PN 172.16.2.100), musl build for the edge binary.
+**Tech Stack:** Rust 1.96 (workspace toolchain), `libc` (raw syscalls, `sock_filter`), `nix` (existing), no new dependencies. Bash scripts on Debian 13 (`ethtool`, `chrt`, `rt-tests`, `stress-ng`, `tcpdump`). Bench: edge (`eno2` 172.16.2.10 ↔ CPU 1515-2 PN 172.16.2.100), musl build for the edge binary.
 
 **Spec:** `docs/design/2026-08-28-profinet-rt-rt-1ms-design.md` (read it; sections referenced as spec §N below).
 
@@ -1644,7 +1644,7 @@ wait "$LOAD" "$DUMP" 2>/dev/null || true
 
 - [ ] **Step 5: `bench/README.md`**
 
-Write it with these sections, each complete: **Prerequisites** (PREEMPT_RT kernel package, GRUB cmdline from spec §5.1 verbatim, disabled services, `rt-tests stress-ng tcpdump ethtool`); **Install** (`scp bench/*.sh bench/*.service maintenance@192.168.1.21:~/bench/`, `chmod +x`, `sudo cp ~/bench/profinet-rt-tune.service /etc/systemd/system/ && sudo systemctl enable --now profinet-rt-tune`, capabilities: `sudo setcap cap_net_raw,cap_net_admin,cap_sys_nice,cap_ipc_lock+eip ~/bench/rt_bringup`, `sudo setcap cap_net_raw,cap_net_admin+eip /usr/bin/tcpdump`, `sudo setcap cap_sys_nice,cap_ipc_lock+eip /usr/bin/cyclictest`; note that `setcap` must be repeated after every binary copy); **Build the edge binary** (`cargo build --release --target x86_64-unknown-linux-musl --example rt_bringup`, `scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup maintenance@192.168.1.21:~/bench/`); **Run** (`campaign.sh [DURATION]`, the directory layout, what `summary.txt` holds, that CSV lateness columns are cumulative); **Thresholds** (the four from spec §1 and the flags to override them); **Post-processing the capture** (the two `tshark.exe` commands: `"/mnt/c/Program Files/Wireshark/tshark.exe" -r rt-load.pcapng -Y "pn_rt.frame_id == 0x8001" -T fields -e frame.time_delta_displayed` piped to `sort -n | awk` for p99.99/max, same for `0x8000`); **TIA** (update time 1 ms, watchdog factor 3, download between the 32 ms control run and the campaign).
+Write it with these sections, each complete: **Prerequisites** (PREEMPT_RT kernel package, GRUB cmdline from spec §5.1 verbatim, disabled services, `rt-tests stress-ng tcpdump ethtool`); **Install** (`scp bench/*.sh bench/*.service <user>@<edge>:~/bench/`, `chmod +x`, `sudo cp ~/bench/profinet-rt-tune.service /etc/systemd/system/ && sudo systemctl enable --now profinet-rt-tune`, capabilities: `sudo setcap cap_net_raw,cap_net_admin,cap_sys_nice,cap_ipc_lock+eip ~/bench/rt_bringup`, `sudo setcap cap_net_raw,cap_net_admin+eip /usr/bin/tcpdump`, `sudo setcap cap_sys_nice,cap_ipc_lock+eip /usr/bin/cyclictest`; note that `setcap` must be repeated after every binary copy); **Build the edge binary** (`cargo build --release --target x86_64-unknown-linux-musl --example rt_bringup`, `scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup <user>@<edge>:~/bench/`); **Run** (`campaign.sh [DURATION]`, the directory layout, what `summary.txt` holds, that CSV lateness columns are cumulative); **Thresholds** (the four from spec §1 and the flags to override them); **Post-processing the capture** (the two `tshark.exe` commands: `"/mnt/c/Program Files/Wireshark/tshark.exe" -r rt-load.pcapng -Y "pn_rt.frame_id == 0x8001" -T fields -e frame.time_delta_displayed` piped to `sort -n | awk` for p99.99/max, same for `0x8000`); **TIA** (update time 1 ms, watchdog factor 3, download between the 32 ms control run and the campaign).
 
 - [ ] **Step 6: Lint the scripts and commit**
 
@@ -1665,21 +1665,21 @@ git commit -m "feat(bench): edge RT tuning script + systemd unit, load and campa
 
 - [ ] **Step 1: Build and deploy**
 
-`. "$HOME/.cargo/env" && cargo build --release --target x86_64-unknown-linux-musl --example rt_bringup && scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup bench/*.sh bench/*.service maintenance@192.168.1.21:~/bench/`. Then ask the user for (sudo): the three `setcap` lines from `bench/README.md`, `cp` + `enable --now` of the unit, and `systemctl status profinet-rt-tune` output (the `----- state -----` block goes into the report).
+`. "$HOME/.cargo/env" && cargo build --release --target x86_64-unknown-linux-musl --example rt_bringup && scp target/x86_64-unknown-linux-musl/release/examples/rt_bringup bench/*.sh bench/*.service <user>@<edge>:~/bench/`. Then ask the user for (sudo): the three `setcap` lines from `bench/README.md`, `cp` + `enable --now` of the unit, and `systemctl status profinet-rt-tune` output (the `----- state -----` block goes into the report).
 
 - [ ] **Step 2: Baseline cyclictest** (30 s smoke, then the campaign does the 10 min ones)
 
-`ssh maintenance@192.168.1.21 'cyclictest -m -p80 -a3 -i1000 -h400 -D30 -q | tail -3'` — expect max well under 100 µs. If not, tune before going further (C-states, IRQ placement — check the state block).
+`ssh <user>@<edge> 'cyclictest -m -p80 -a3 -i1000 -h400 -D30 -q | tail -3'` — expect max well under 100 µs. If not, tune before going further (C-states, IRQ placement — check the state block).
 
 - [ ] **Step 3: 32 ms control run** (TIA still at 32 ms)
 
-`ssh -f maintenance@192.168.1.21 'cd ~/bench && setsid nohup ./rt_bringup --iface eno2 --ip 172.16.2.10 --rt-priority 80 --cpu 3 --app-cpus 0-2 --lock-memory --duration 120 --csv logs/control-32ms.csv > logs/control-32ms.log 2>&1 < /dev/null'`. Expect `VERDICT: PASS`, device green, watch table mirroring — proves Tasks 1-5 did not regress Plan 4's behaviour.
+`ssh -f <user>@<edge> 'cd ~/bench && setsid nohup ./rt_bringup --iface eno2 --ip 172.16.2.10 --rt-priority 80 --cpu 3 --app-cpus 0-2 --lock-memory --duration 120 --csv logs/control-32ms.csv > logs/control-32ms.log 2>&1 < /dev/null'`. Expect `VERDICT: PASS`, device green, watch table mirroring — proves Tasks 1-5 did not regress Plan 4's behaviour.
 
 - [ ] **Step 4: TIA → 1 ms** (user): device properties → PROFINET interface → real-time settings → update time 1 ms, watchdog factor 3; download; CPU RUN. Confirm the device turns green with `rt_bringup` running a short `--duration 60` run.
 
 - [ ] **Step 5: Campaign**
 
-`ssh -f maintenance@192.168.1.21 'cd ~/bench && setsid nohup ./campaign.sh 600 > logs/campaign.log 2>&1 < /dev/null'`; poll `logs/campaign.log` every few minutes (~45 min total). Copy the campaign directory locally (`scp -r`), run the tshark post-processing from `bench/README.md` on `rt-load.pcapng`.
+`ssh -f <user>@<edge> 'cd ~/bench && setsid nohup ./campaign.sh 600 > logs/campaign.log 2>&1 < /dev/null'`; poll `logs/campaign.log` every few minutes (~45 min total). Copy the campaign directory locally (`scp -r`), run the tshark post-processing from `bench/README.md` on `rt-load.pcapng`.
 
 - [ ] **Step 6: Report**
 

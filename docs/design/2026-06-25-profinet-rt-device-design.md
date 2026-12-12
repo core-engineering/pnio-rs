@@ -2,7 +2,7 @@
 
 - **Date** : 2026-06-25
 - **Status** : design validated, pending user review
-- **Author** : Camille Martin
+- **Author** : the pnio authors
 - **Projet** : `203-profinet-rt`
 
 ## 1. Context & objective

@@ -1949,7 +1949,7 @@ Run: `. "$HOME/.cargo/env" && cargo build --example ar_bringup && cargo clippy -
 
 - [ ] **Step 3: HIL on the edge**
 
-Build for the edge. First try a plain build copied over (`scp target/debug/examples/ar_bringup maintenance@192.168.1.21:bench/`); if it fails with a glibc version error, add the musl target (`rustup target add x86_64-unknown-linux-musl`, `cargo build --release --example ar_bringup --target x86_64-unknown-linux-musl`) and copy that binary. Then, on the edge (user runs the `setcap`, everything else over SSH):
+Build for the edge. First try a plain build copied over (`scp target/debug/examples/ar_bringup <user>@<edge>:bench/`); if it fails with a glibc version error, add the musl target (`rustup target add x86_64-unknown-linux-musl`, `cargo build --release --example ar_bringup --target x86_64-unknown-linux-musl`) and copy that binary. Then, on the edge (user runs the `setcap`, everything else over SSH):
 ```bash
 sudo /usr/sbin/setcap cap_net_raw,cap_net_admin+eip /home/maintenance/bench/ar_bringup
 ~/bench/pnet-stop.sh
