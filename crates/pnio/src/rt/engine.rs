@@ -397,8 +397,8 @@ impl RtEngine {
     /// stopped providing, so the application's view of output validity
     /// ([`RtEngine::rx_iops_good`]) must go BAD until it talks again — an accepted
     /// frame refreshes them. Does **not** affect the IOCS bytes we send: those are our
-    /// own consumer status, always GOOD for a plugged submodule (see `on_tick`),
-    /// independent of this.
+    /// own consumer status, GOOD for a matching submodule and BAD for a differing one
+    /// (see `on_tick`), independent of this.
     pub fn mark_outputs_stale(&mut self) {
         self.rx_iops_good.fill(false);
     }

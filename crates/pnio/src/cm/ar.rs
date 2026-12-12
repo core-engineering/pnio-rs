@@ -13,6 +13,7 @@
 
 use super::connect::{build_connect_res, validate, ArParams, ConnectReq};
 use super::control::{app_ready_req, prm_end_done, release_done, ControlBlock};
+use super::diff::write_module_diff_block;
 use super::model::DeviceModel;
 use super::status::PnioStatus;
 use super::write::{Record, WriteReq};
@@ -387,11 +388,10 @@ impl Ar {
                 }
                 let mut respond = Vec::new();
                 prm_end_done(&req).write(&mut respond);
-                let mut call = Vec::new();
                 // Built from the AR's own context, not the request: a PrmEnd that
                 // (once matched above) belongs to this AR still shouldn't let a
                 // mismatched field in its body redirect the outgoing call.
-                app_ready_req(ctx.params.ar_uuid, ctx.params.session_key).write(&mut call);
+                let call = app_ready_blocks(&ctx.params);
                 self.state = ArState::AppReadySent;
                 self.app_ready_attempts = 1;
                 self.app_ready_deadline = Some(now + APP_READY_TIMEOUT);
@@ -470,9 +470,9 @@ impl Ar {
                         self.app_ready_attempts += 1;
                         self.app_ready_deadline = Some(now + APP_READY_TIMEOUT);
                         let ctx = self.ctx.as_ref().expect("ctx present in AppReadySent");
-                        let mut call = Vec::new();
-                        app_ready_req(ctx.params.ar_uuid, ctx.params.session_key).write(&mut call);
-                        vec![Action::CallController { blocks: call }]
+                        vec![Action::CallController {
+                            blocks: app_ready_blocks(&ctx.params),
+                        }]
                     } else {
                         vec![self.abort(AbortReason::AppReadyFailed)]
                     }
@@ -496,6 +496,15 @@ impl Ar {
             reason: Some(reason),
         }
     }
+}
+
+/// The ApplicationReady request's PNIO blocks: the ControlBlock, followed by the
+/// ModuleDiffBlock when some expected module differs (nothing otherwise).
+fn app_ready_blocks(params: &ArParams) -> Vec<u8> {
+    let mut out = Vec::new();
+    app_ready_req(params.ar_uuid, params.session_key).write(&mut out);
+    write_module_diff_block(&mut out, &params.module_diff);
+    out
 }
 
 fn wrong_state() -> Action {
@@ -1186,5 +1195,55 @@ mod tests {
         assert!(
             matches!(&a[1], Action::CallController { blocks } if blocks == &golden("appready_req")[BLOCKS..])
         );
+    }
+
+    /// An `Ar` whose slot 4 submodule differs from the golden Connect's expectation.
+    fn differing_ar() -> Ar {
+        let mut model = DeviceModel::pnet_sample(MAC);
+        model.slots[4].submodules[0].submodule_ident = 0x141;
+        Ar::new(model)
+    }
+
+    fn call_blocks(action: &Action) -> &Vec<u8> {
+        match action {
+            Action::CallController { blocks } => blocks,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn application_ready_carries_the_module_diff_block_on_send_and_resend() {
+        let mut ar = differing_ar();
+        let now = t0();
+        ar.on(connect(), now);
+        let a = ar.on(prm_end(), now);
+        let sent = call_blocks(&a[1]).clone();
+        let mut block = Vec::new();
+        write_module_diff_block(&mut block, &ar.context().unwrap().params.module_diff);
+        assert_eq!(sent.len(), 32 + 32);
+        assert_eq!(&sent[..32], &golden("appready_req")[BLOCKS..]);
+        assert_eq!(&sent[32..36], &[0x81, 0x04, 0x00, 0x1C]);
+        assert_eq!(&sent[32..], &block[..]);
+        let a = ar.on(
+            Event::Tick,
+            now + APP_READY_TIMEOUT + Duration::from_millis(1),
+        );
+        assert_eq!(call_blocks(&a[0]), &sent);
+    }
+
+    #[test]
+    fn a_differing_connect_reaches_data() {
+        let mut ar = differing_ar();
+        let now = t0();
+        ar.on(connect(), now);
+        ar.on(prm_end(), now);
+        ar.on(
+            Event::AppReadyRsp {
+                status: PnioStatus::OK,
+            },
+            now,
+        );
+        assert_eq!(ar.state(), ArState::Data);
+        assert_eq!(ar.context().unwrap().params.module_diff.len(), 1);
     }
 }

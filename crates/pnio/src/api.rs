@@ -6,7 +6,7 @@
 // themselves are `#[doc(hidden)]` (see the crate docs); these re-exports are the supported
 // way to name them.
 pub use crate::alarm::AlarmStats;
-pub use crate::cm::{AbortReason, ArState};
+pub use crate::cm::{AbortReason, ArState, ModuleDiff, ModuleState, SubmoduleDiff, SubmoduleState};
 pub use crate::dcp::NetParams;
 pub use crate::device::{DeviceError, RtOptions};
 pub use crate::eth::{MacAddr, TransportError};
@@ -518,6 +518,21 @@ impl IoDevice {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+    /// The modules of the current AR that differ from the controller's expectation,
+    /// as reported to it in the Connect response and the ApplicationReady; empty when
+    /// every module matches or no AR is established.
+    ///
+    /// A differing submodule is not exchanged: the controller receives it with a BAD
+    /// status, and the typed accessors of its slot fail with [`ImageError::NoInput`]
+    /// (inputs) or [`ImageError::NoOutput`] (outputs), wrapped in [`ApiError::Image`].
+    pub fn module_diff(&self) -> Vec<ModuleDiff> {
+        self.params
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|p| p.module_diff.clone())
+            .unwrap_or_default()
     }
     /// The image's current [`Validity`] (data status / freshness of the last cycle).
     pub fn validity(&self) -> Validity {
@@ -1148,15 +1163,38 @@ mod tests {
     /// Start on mocks with the AR driven to Data by a synthetic Connect + the golden
     /// Write/PrmEnd/AppReady exchange (their bodies do not depend on the model).
     fn started() -> (IoDevice, SharedMock) {
-        let cfg = sample();
-        let model = cfg.model(DEV);
-        let rpc = MockRpcTransport::new();
+        let (dev, eth, _rpc) = started_with(sample());
+        (dev, eth)
+    }
+
+    /// A `MockRpcTransport` the test keeps a handle on after `start_with` takes the
+    /// transport, to push requests once the device runs.
+    #[derive(Clone)]
+    struct SharedRpc(std::sync::Arc<MockRpcTransport>);
+    impl RpcTransport for SharedRpc {
+        fn send(&self, buf: &[u8], to: std::net::SocketAddr) -> Result<(), RpcError> {
+            self.0.send(buf, to)
+        }
+        fn recv(
+            &self,
+            timeout: Option<Duration>,
+        ) -> Result<Option<(Vec<u8>, std::net::SocketAddr)>, RpcError> {
+            self.0.recv(timeout)
+        }
+    }
+
+    /// Like [`started`], the device running `cfg` while the controller's Connect
+    /// still expects the [`sample`] configuration.
+    fn started_with(cfg: DeviceConfig) -> (IoDevice, SharedMock, SharedRpc) {
+        let model = sample().model(DEV);
+        let rpc = SharedRpc(std::sync::Arc::new(MockRpcTransport::new()));
         let cpu = "172.16.2.100:54766".parse().unwrap();
         let cpu_cm = "172.16.2.100:34964".parse().unwrap();
-        rpc.push_rx(synthetic_connect_req(&model), cpu);
-        rpc.push_rx(golden("write_req")[RPC_OFF..].to_vec(), cpu);
-        rpc.push_rx(golden("prmend_req")[RPC_OFF..].to_vec(), cpu);
-        rpc.push_rx(golden("appready_res")[RPC_OFF..].to_vec(), cpu_cm);
+        rpc.0.push_rx(synthetic_connect_req(&model), cpu);
+        rpc.0.push_rx(golden("write_req")[RPC_OFF..].to_vec(), cpu);
+        rpc.0.push_rx(golden("prmend_req")[RPC_OFF..].to_vec(), cpu);
+        rpc.0
+            .push_rx(golden("appready_res")[RPC_OFF..].to_vec(), cpu_cm);
         let (eth_acyclic, eth_rt) = SharedMock::new_pair();
         // `rt` must be `Some` — `Device::start_runner` no-ops (never rebuilds the
         // image, never calls the runner factory) when it is `None`, per
@@ -1174,12 +1212,12 @@ mod tests {
             [172, 16, 2, 10],
             rt,
             eth_acyclic.clone(),
-            rpc,
+            rpc.clone(),
             move |rt_cfg| RtRunner::spawn_with_transport(rt_cfg, eth_rt.clone()),
             DeviceHooks::default(),
         )
         .unwrap();
-        (dev, eth_acyclic)
+        (dev, eth_acyclic, rpc)
     }
 
     /// Waits for `dev.ready()` — AR at `Data` *and* the image actually laid out.
@@ -1534,6 +1572,95 @@ mod tests {
         assert_eq!(dev.signal_count(), 0);
         assert_eq!(dev.peer(), None);
         assert_eq!(dev.port_mismatch(), None);
+        dev.stop().unwrap();
+    }
+
+    #[test]
+    fn a_differing_slot_fails_with_the_out_of_frame_errors_and_the_others_work() {
+        // Slot 2 (input) carries another module than the Connect expects.
+        let cfg = DeviceConfig::builder("pnio-dev")
+            .input(Slot(1), &[Real; 16])
+            .input(Slot(2), &[Bool; 32])
+            .output(Slot(3), &[Real; 16])
+            .output(Slot(4), &[Bool; 32])
+            .module_ident(Slot(2), 0x777)
+            .build()
+            .unwrap();
+        let (dev, eth, rpc) = started_with(cfg.clone());
+        wait_until_ready(&dev);
+
+        let diff = dev.module_diff();
+        assert_eq!(diff.len(), 1);
+        assert_eq!(
+            (diff[0].slot, diff[0].state, diff[0].real_module_ident),
+            (2, ModuleState::Substitute, 0x777)
+        );
+        assert_eq!(
+            dev.write_bool(Slot(2), 0, true).unwrap_err(),
+            ApiError::Image(ImageError::NoInput {
+                slot: 2,
+                subslot: 1
+            })
+        );
+
+        // The matching slots exchange as usual: slot 1's write is published ...
+        dev.write_real(Slot(1), 0, 1.0).unwrap();
+        let params = dev.ar_params().unwrap();
+        let layout = Layout::from_ar(&params, &cfg.model(DEV)).unwrap();
+        let buf = snapshot_inputs_retry(&dev.image(), layout.input_cr.data_length);
+        let s1_off = layout
+            .input_cr
+            .objects
+            .iter()
+            .find(|o| o.slot == 1)
+            .unwrap()
+            .data_off;
+        assert_eq!(&buf[s1_off..s1_off + 4], &[0x3F, 0x80, 0, 0]);
+        // ... and slot 3's output is read from the CPU frame.
+        let frame = cpu_frame_for(&dev, &cfg, &[(Slot(3), 0, Value::Real(1.0))]);
+        let stop_feed = std::sync::Arc::new(AtomicBool::new(false));
+        let feeder = {
+            let stop_feed = stop_feed.clone();
+            let eth = eth.clone();
+            std::thread::spawn(move || {
+                while !stop_feed.load(Ordering::Relaxed) {
+                    eth.push_rx(frame.clone());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let t0 = std::time::Instant::now();
+        while dev.read_real(Slot(3), 0) != Ok(1.0) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "CPU frame never landed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The controller releases the AR (still feeding, so the consumer watchdog
+        // cannot abort it first): the mirrored difference goes with it. The Release
+        // is the PrmEnd golden with its opnum, block type and command patched (same
+        // as `device::tests::release_req`).
+        let mut rel = golden("prmend_req")[RPC_OFF..].to_vec();
+        rel[64..68].copy_from_slice(&0x200u32.to_le_bytes()); // fresh seq_num
+        rel[68] = 1; // opnum Release
+        rel[100..102].copy_from_slice(&[0x01, 0x14]); // ReleaseBlockReq
+        rel[128..130].copy_from_slice(&[0x00, 0x04]); // command Release
+        rpc.0.push_rx(rel, "172.16.2.100:54766".parse().unwrap());
+        let t0 = std::time::Instant::now();
+        while !dev.module_diff().is_empty() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(2),
+                "module_diff() still {:?} after the Release",
+                dev.module_diff()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(dev.ar_state(), ArState::Idle);
+        assert_eq!(dev.last_abort(), Some(AbortReason::ControllerRelease));
+        stop_feed.store(true, Ordering::Relaxed);
+        feeder.join().unwrap();
         dev.stop().unwrap();
     }
 }

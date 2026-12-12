@@ -15,7 +15,7 @@ use crate::alarm::{
     AlarmAction, AlarmChannel, AlarmChannelConfig, AlarmNotification, AlarmReq, Priority,
 };
 use crate::cm::model::DeviceModel;
-use crate::cm::{AbortReason, ArParams, ArState, Cm, CmOutput, PnioStatus};
+use crate::cm::{AbortReason, ArParams, ArState, Cm, CmOutput, ModuleDiff, PnioStatus};
 use crate::config::Slot;
 use crate::dcp::store::dotted;
 use crate::dcp::{
@@ -505,6 +505,18 @@ impl<E: EthTransport, R: RpcTransport> Device<E, R> {
     /// A clone of the current AR's negotiated parameters, if one is established.
     pub fn ar_params(&self) -> Option<ArParams> {
         self.cm.context().map(|c| c.params.clone())
+    }
+
+    /// The modules of the current AR that differ from the controller's expectation
+    /// (the ModuleDiffBlock of the Connect response and the ApplicationReady); empty
+    /// when every module matches or no AR is established. A differing submodule is
+    /// not exchanged: its typed access fails with `ImageError::NoInput` /
+    /// `ImageError::NoOutput`.
+    pub fn module_diff(&self) -> Vec<ModuleDiff> {
+        self.cm
+            .context()
+            .map(|c| c.params.module_diff.clone())
+            .unwrap_or_default()
     }
 
     /// Registers a callback invoked once per AR state-change notification produced by
@@ -1657,6 +1669,91 @@ mod tests {
             *seen.lock().unwrap(),
             vec![(ArState::Connected, None), (ArState::Data, None)]
         );
+    }
+
+    /// A Release request for the golden AR, from the PrmEnd golden: opnum, block type
+    /// and command patched, DCE-RPC `seq_num` set to `seq`.
+    fn release_req(seq: u32) -> Vec<u8> {
+        let mut rel = golden("prmend_req")[RPC_OFF..].to_vec();
+        rel[64..68].copy_from_slice(&seq.to_le_bytes());
+        rel[68] = 1; // opnum Release (LE low byte)
+        rel[100] = 0x01;
+        rel[101] = 0x14; // block type ReleaseBlockReq
+        rel[128] = 0x00;
+        rel[129] = 0x04; // command Release
+        rel
+    }
+
+    #[test]
+    fn module_diff_is_published_while_the_ar_is_up_and_emptied_after() {
+        use crate::cm::{ModuleDiff, ModuleState, SubmoduleDiff, SubmoduleState};
+        let mut s = setup();
+        s.model.slots[4].submodules[0].submodule_ident = 0x141;
+        let mut dev = Device::new(s, SharedEth::new(), MockRpcTransport::new());
+        assert!(dev.module_diff().is_empty());
+        feed_bring_up(&dev, None, None);
+        dev.step(Instant::now(), Some(Duration::ZERO)).unwrap();
+        assert_eq!(dev.state(), ArState::Data);
+        assert_eq!(
+            dev.module_diff(),
+            vec![ModuleDiff {
+                api: 0,
+                slot: 4,
+                state: ModuleState::Proper,
+                real_module_ident: 0x40,
+                submodules: vec![SubmoduleDiff {
+                    subslot: 1,
+                    state: SubmoduleState::Wrong,
+                    real_submodule_ident: 0x141,
+                }],
+            }]
+        );
+        dev.rpc()
+            .push_rx(release_req(0x200), "172.16.2.100:54766".parse().unwrap());
+        dev.step(Instant::now(), Some(Duration::ZERO)).unwrap();
+        assert_eq!(dev.state(), ArState::Idle);
+        assert!(dev.module_diff().is_empty());
+    }
+
+    #[test]
+    fn a_matching_connect_after_a_differing_ar_is_clean() {
+        // Review Focus 4
+        let cpu = "172.16.2.100:54766".parse().unwrap();
+        let cpu_cm = "172.16.2.100:34964".parse().unwrap();
+        let golden_connect = golden("connect_req")[RPC_OFF..].to_vec();
+        // Slot 4's expected submodule in the Connect: SlotNumber 4, ModuleIdentNumber
+        // 0x40, ModuleProperties, NumberOfSubmodules, SubslotNumber, then its
+        // SubmoduleIdentNumber 0x140.
+        let at = golden_connect
+            .windows(6)
+            .position(|w| w == [0, 4, 0, 0, 0, 0x40])
+            .expect("slot 4 in the Connect")
+            + 12;
+        assert_eq!(golden_connect[at..at + 4], 0x140u32.to_be_bytes());
+        let mut differing = golden_connect.clone();
+        differing[at..at + 4].copy_from_slice(&0x141u32.to_be_bytes());
+        differing[64..68].copy_from_slice(&0x100u32.to_le_bytes());
+        let mut prm_end = golden("prmend_req")[RPC_OFF..].to_vec();
+        prm_end[64..68].copy_from_slice(&0x101u32.to_le_bytes());
+
+        let mut dev = Device::new(setup(), SharedEth::new(), MockRpcTransport::new());
+        dev.rpc().push_rx(differing, cpu);
+        dev.rpc().push_rx(prm_end, cpu);
+        dev.rpc()
+            .push_rx(golden("appready_res")[RPC_OFF..].to_vec(), cpu_cm);
+        dev.step(Instant::now(), Some(Duration::ZERO)).unwrap();
+        assert_eq!(dev.state(), ArState::Data);
+        assert_eq!(dev.module_diff().len(), 1);
+        dev.rpc().push_rx(release_req(0x200), cpu);
+        dev.step(Instant::now(), Some(Duration::ZERO)).unwrap();
+        assert_eq!(dev.state(), ArState::Idle);
+
+        dev.rpc().push_rx(golden_connect, cpu);
+        dev.step(Instant::now(), Some(Duration::ZERO)).unwrap();
+        assert_eq!(dev.state(), ArState::Connected);
+        assert!(dev.module_diff().is_empty());
+        let sent = dev.rpc().sent();
+        assert_eq!(sent.last().unwrap().0, golden("connect_res")[RPC_OFF..]);
     }
 
     #[test]
