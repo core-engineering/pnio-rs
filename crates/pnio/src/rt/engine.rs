@@ -518,6 +518,23 @@ mod tests {
     }
 
     #[test]
+    fn a_differing_output_length_consumes_the_cpu_frame_like_the_nominal_one() {
+        let now = Instant::now();
+        let frame = golden_rt("echo_cpu_8001");
+        let nominal = engine().on_frame(&frame, now);
+        let mut e = engine_with(|m| m.slots[4].submodules[0].output_len = 4);
+        assert_eq!(e.on_frame(&frame, now), nominal);
+        assert_eq!(
+            nominal,
+            RxVerdict::Accepted {
+                provider_run: true,
+                primary: true,
+                data_valid: true
+            }
+        );
+    }
+
+    #[test]
     fn stats_snapshot_carries_the_histogram_maxima() {
         let s = RtStats::default();
         s.tick_lateness.record(1_500);

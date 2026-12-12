@@ -507,16 +507,16 @@ fn without_slot_leaves_the_slot_out_of_both_sample_configs() {
 
 ---
 
-### Task 6: Bench runs and write-up (with Camille)
+### Task 6: Bench runs and write-up (with the bench operator)
 
 **Files:**
 - Modify: `docs/bench-pnet-device.md` (new section `6n. HIL — ModuleDiffBlock`, before `7. Next steps`)
 
-Not automatable end to end: the binary needs `setcap` on the edge (Camille), and what TIA shows is read by her. The 1515 carries `PnioBenchFast` (slots 1-4: REAL×16 in, BOOL×32 in, REAL×16 out, BOOL×32 out).
+Not automatable end to end: the binary needs `setcap` on the edge (the bench operator), and what TIA shows is read by her. The 1515 carries `PnioBenchFast` (slots 1-4: REAL×16 in, BOOL×32 in, REAL×16 out, BOOL×32 out).
 
-- [ ] **Step 1:** Build the release example, copy it to `maintenance@192.168.1.21:~/bench/typed_bringup-diff`, ask Camille for the `setcap`.
+- [ ] **Step 1:** Build the release example, copy it to the bench edge (`~/bench/typed_bringup-diff`), ask the bench operator for the `setcap`.
 - [ ] **Step 2: Nominal regression.** Same arguments as run c1 of §6m, 2 min, with a capture. Expected: PASS verdict, no `0x8104` block in the Connect response nor in the ApplicationReady, "no module difference" in the summary.
 - [ ] **Step 3: Differing module.** Add `--module-ident 2:0x1ff`. Expected: AR reaches `Data`; the capture shows the block in both PDUs (slot 2, state 3, submodule `0x9000`); slots 1, 3, 4 exchange (slot 1 mirrors slot 3). Record as found: what TIA online shows for slot 2 and for the device, the CPU's diagnostic buffer entries, how Wireshark decodes the block.
 - [ ] **Step 4: Missing module.** `--without-slot 2`. Expected: same with state 0 and no submodule entry. Record the same observations.
-- [ ] **Step 5:** If TIA reads "substitute" badly in step 3, do not switch to "wrong module" here: report it to Camille (first of the three calls listed in the spec) and record the observation.
+- [ ] **Step 5:** If TIA reads "substitute" badly in step 3, do not switch to "wrong module" here: report it to the bench operator (first of the three calls listed in the spec) and record the observation.
 - [ ] **Step 6:** Write §6n (table of the three runs, findings, the three author's calls with their verdict), update FOLLOWUPS accordingly, commit `docs(bench): ModuleDiffBlock runs on the S7-1515`.

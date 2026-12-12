@@ -1717,7 +1717,8 @@ mod tests {
 
     #[test]
     fn a_matching_connect_after_a_differing_ar_is_clean() {
-        // Review Focus 4
+        // The difference of a released AR does not leak into the next one: a matching
+        // Connect gets the golden response and an empty module difference.
         let cpu = "172.16.2.100:54766".parse().unwrap();
         let cpu_cm = "172.16.2.100:34964".parse().unwrap();
         let golden_connect = golden("connect_req")[RPC_OFF..].to_vec();

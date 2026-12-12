@@ -395,6 +395,9 @@ impl IoDevice {
                             last = p;
                         }
                     });
+                    // No AR outlives the loop: `ar_params()` and `module_diff()` read
+                    // empty once the thread ends.
+                    *params.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     drop(dev); // stops and joins the RT runner before the thread ends
                     r
                 })
@@ -1662,5 +1665,24 @@ mod tests {
         stop_feed.store(true, Ordering::Relaxed);
         feeder.join().unwrap();
         dev.stop().unwrap();
+    }
+
+    #[test]
+    fn the_params_mirror_is_cleared_when_the_acyclic_thread_ends() {
+        let cfg = DeviceConfig::builder("pnio-dev")
+            .input(Slot(1), &[Real; 16])
+            .input(Slot(2), &[Bool; 32])
+            .output(Slot(3), &[Real; 16])
+            .output(Slot(4), &[Bool; 32])
+            .module_ident(Slot(2), 0x777)
+            .build()
+            .unwrap();
+        let (dev, _eth, _rpc) = started_with(cfg);
+        wait_until_ready(&dev);
+        assert_eq!(dev.module_diff().len(), 1);
+        // The mirror outlives `stop(self)`: keep a handle on it to look after the join.
+        let mirror = dev.params.clone();
+        dev.stop().unwrap();
+        assert!(mirror.lock().unwrap().is_none());
     }
 }

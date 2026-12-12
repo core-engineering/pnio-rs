@@ -46,7 +46,7 @@ block is how a device says "this submodule belongs to another controller".
 
 ## Approaches considered
 
-- **A. Accept and report (chosen by Camille).** Every identity or length difference is
+- **A. Accept and report (chosen).** Every identity or length difference is
   reported; only structural errors are refused. What devices on the market do, one behaviour.
 - B. A plus a configuration option keeping the refusal. Two behaviours to test and document
   for no known user.
@@ -96,15 +96,15 @@ submodule).
 Submodules the device has and the controller does not expect are not reported (as today).
 
 `validate` keeps its return type: instead of refusing on these five cases, it puts the diff
-(empty in the nominal case) in the `ArParams` it returns. The corresponding rejection codes (ExpectedSubmodule fields 6,
-7, 10, 11, 14) are no longer produced; the constants stay for the parse errors that use the
-block. The device logs one `warn` line per differing module.
+(empty in the nominal case) in the `ArParams` it returns. The corresponding rejection codes
+(ExpectedSubmodule fields 6, 7, 10, 11, 14) are no longer produced; the constants stay for the
+parse errors that use the block. The device logs one `warn` line per differing module.
 
 Still refused: everything else `validate` checks today, and an IOCR object (IO data or IOCS)
 that points at a (slot, subslot) absent from the request's own expected list, or whose offset
 plus the *expected* length does not fit the IOCR; both keep today's status, `(IocrBlock,
-DataLength)`. `validate` thereby guarantees the fit, so `Layout::from_ar` only keeps its
-overlap check. The API number of an expected block is not checked today and still is not: the
+DataLength)`. `validate` thereby guarantees the fit; `Layout::from_ar` keeps its bounds and
+overlap checks. The API number of an expected block is not checked today and still is not: the
 block echoes the request's API number.
 
 ### Cyclic layout from the request
@@ -127,15 +127,16 @@ it is exchanged (matches) or differing.
 
 ### ApplicationReady
 
-`control::app_ready_req` takes the diff and appends the same `ModuleDiffBlock` when it is not
-empty. The AR state machine keeps the diff from Connect to ApplicationReady.
+`app_ready_blocks` in `cm/ar.rs` appends the same `ModuleDiffBlock` after the
+ControlBlockConnect when the diff is not empty; `control::app_ready_req` is unchanged. The AR
+state machine keeps the diff from Connect to ApplicationReady.
 
 ### Application view
 
 - `Device` / `IoDevice::module_diff() -> Vec<ModuleDiff>`: the differences of the current AR,
-  empty when everything matches or no AR is up. `ModuleDiff { slot, state, real_module_ident,
-  submodules: Vec<SubmoduleDiff { subslot, state, real_submodule_ident }> }` with small enums
-  for the two states.
+  empty when everything matches or no AR is up. `ModuleDiff { api, slot, state,
+  real_module_ident, submodules: Vec<SubmoduleDiff { subslot, state, real_submodule_ident }> }`
+  with small enums for the two states.
 - Typed API on a differing slot: `write_*`, `with_inputs`, `read_*` and `outputs()` fail with
   the errors that exist today for a submodule absent from a CR (`ImageError::NoInput` /
   `NoOutput` through `ApiError::Image`). The application sees that the slot is not exchanged

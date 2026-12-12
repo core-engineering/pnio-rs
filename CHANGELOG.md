@@ -14,13 +14,16 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   identity or by data length, is accepted instead of refused. The Connect response and the
   ApplicationReady carry a `ModuleDiffBlock` (`0x8104`) naming every difference: a slot the
   device does not have is "no module", a different ModuleIdentNumber "substitute" with every
-  requested submodule "wrong", a different or missing submodule within a matching module
-  "wrong" (`0x9000`) or "no submodule" (`0x9800`). The matching submodules exchange data as
+  requested submodule "wrong", or "no submodule" where the device lacks the subslot, a
+  different or missing submodule within a matching module "wrong" (`0x9000`) or "no
+  submodule" (`0x9800`). The matching submodules exchange data as
   before; the differing ones are sent with the BAD status "detected by IO device" (`0x40`),
   their outputs are ignored and the typed API on them fails with `ImageError::NoInput` /
   `NoOutput`. The frame lengths come from the controller's expected submodules. The rejection
   codes `0xDB810306`, `0xDB810307`, `0xDB81030A`, `0xDB81030B` and `0xDB81030E` are no
-  longer produced; structural refusals keep their status. A matching configuration gives the
+  longer produced; structural refusals keep their status. One refusal is new: an IOCR object
+  (IO data or IOCS) naming a (slot, subslot) absent from the request's own expected
+  submodules is refused with `(IocrBlock, DataLength)`. A matching configuration gives the
   same frames as before, with no `ModuleDiffBlock`. The device logs one `warn` line per
   differing module.
 - **Breaking:** `cm::ArParams` has two new fields, `expected` and `module_diff`;
@@ -42,6 +45,8 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 - `IoDevice::module_diff()` (and `Device::module_diff()`): the module differences of the
   current AR, empty when everything matches or no AR is up (`ModuleDiff`, `ModuleState`,
   `SubmoduleDiff`, `SubmoduleState` in `pnio::api`). `rt::IOXS_BAD_BY_DEVICE`.
+  `ModuleState` and `SubmoduleState` are `#[non_exhaustive]`: a `match` on them needs a
+  wildcard arm.
 - `typed_bringup`: `--without-slot <n>` (repeatable) leaves a slot out of the sample device,
   so that the controller's module there is reported as "no module". The application cycle
   skips the slots left out and those `module_diff()` names, logs the differences when the AR

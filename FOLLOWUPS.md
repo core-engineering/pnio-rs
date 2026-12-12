@@ -549,3 +549,8 @@ Left out on purpose, still open:
 - **Changes while the AR runs**: plug, pull and return-of-submodule alarms, and the
   `ModuleDiffBlock` of a `PrmBegin` sequence.
 - **Ownership states other than "owned by this AR"** (shared device, supervisor).
+- **Fragmenting the device's own requests**: the ApplicationReady request is sent as one PDU.
+  A very large module difference can make its body exceed one fragment
+  (`rpc::frag::MAX_FRAG_BODY`); `build_call_pdu` then logs a warning and sends it unfragmented.
+- **API number ignored in two lookups**: the duplicate detection of expected submodules and the
+  IOCR object lookup match on (slot, subslot) only (single API today).

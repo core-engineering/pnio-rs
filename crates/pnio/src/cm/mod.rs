@@ -38,6 +38,7 @@ use crate::im::{Im0, ImStore, INDEX_IM1, INDEX_IM3};
 use crate::pdev::{Pdev, PdevAction};
 use crate::rpc::frag::{
     fack_pdu, fragment_pdus, set_serial, FackBody, FragOutcome, Reassembler, FACK_NONE,
+    MAX_FRAG_BODY,
 };
 use crate::rpc::{
     Drep, NdrRequest, NdrResponse, Opnum, PacketType, RpcError, RpcHeader, Uuid, FLAG1_IDEMPOTENT,
@@ -752,7 +753,17 @@ impl Cm {
 
     /// Build the ApplicationReady request PDU: fresh call (`is_new`) advances
     /// `call_seq` and remembers it as the outstanding call; a retry reuses it unchanged.
+    ///
+    /// The request is always sent as one PDU: a body longer than one fragment carries
+    /// (a large `ModuleDiffBlock`) is logged, not fragmented.
     fn build_call_pdu(&mut self, blocks: Vec<u8>, is_new: bool) -> Vec<u8> {
+        let body_len = NdrRequest::LEN + blocks.len();
+        if body_len > MAX_FRAG_BODY {
+            log::warn!(
+                "ApplicationReady request body is {body_len} bytes, more than one fragment \
+                 carries ({MAX_FRAG_BODY}); it is sent unfragmented and may not be received"
+            );
+        }
         let object = self
             .ar
             .context()
@@ -783,7 +794,7 @@ impl Cm {
             opnum: Opnum::Control.to_u16(),
             ihint: 0xffff,
             ahint: 0xffff,
-            frag_len: (NdrRequest::LEN + blocks.len()) as u16,
+            frag_len: body_len as u16,
             frag_num: 0,
             auth_proto: 0,
             serial_lo: 0,

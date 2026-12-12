@@ -5,6 +5,7 @@ use super::block::{ty, BlockHeader};
 
 /// State of a module in a [`ModuleDiff`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ModuleState {
     /// No module is plugged in the slot (wire value 0).
     NoModule,
@@ -27,8 +28,12 @@ impl ModuleState {
 
 /// State of a submodule in a [`SubmoduleDiff`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SubmoduleState {
-    /// A different submodule is plugged in the subslot (wire value 0x9000).
+    /// A different submodule is plugged in the subslot (wire value 0x9000). Also
+    /// reported for a submodule whose identities match but whose input or output data
+    /// length differs, and for every existing submodule under a
+    /// [`ModuleState::Substitute`] module.
     Wrong,
     /// No submodule is plugged in the subslot (wire value 0x9800).
     NoSubmodule,

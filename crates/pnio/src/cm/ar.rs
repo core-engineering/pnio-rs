@@ -1232,6 +1232,18 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_connect_on_a_differing_ar_resends_the_same_response() {
+        let mut ar = differing_ar();
+        let now = t0();
+        let first = respond_ok(&ar.on(connect(), now)).clone();
+        let mut block = Vec::new();
+        write_module_diff_block(&mut block, &ar.context().unwrap().params.module_diff);
+        assert!(first.windows(block.len()).any(|w| w == &block[..]));
+        assert_eq!(respond_ok(&ar.on(connect(), now)), &first);
+        assert_eq!(ar.state(), ArState::Connected);
+    }
+
+    #[test]
     fn a_differing_connect_reaches_data() {
         let mut ar = differing_ar();
         let now = t0();

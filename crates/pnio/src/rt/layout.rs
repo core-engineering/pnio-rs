@@ -464,6 +464,29 @@ mod tests {
     }
 
     #[test]
+    fn a_differing_output_length_keeps_the_controllers_output_object() {
+        let nominal = layout();
+        for real_len in [4, 12] {
+            let l = layout_with(|m| m.slots[4].submodules[0].output_len = real_len);
+            assert_eq!(l.output_cr.data_length, nominal.output_cr.data_length);
+            let o = l.output_cr.objects.iter().find(|o| o.slot == 4).unwrap();
+            assert_eq!(
+                (o.data_off, o.data_len, o.iops_off, o.iops),
+                (10, 8, 18, 0x40)
+            );
+            let cell = l.cells.iter().find(|c| c.slot == 4).unwrap();
+            assert_eq!(
+                (cell.output_len, cell.output_off, cell.input_off),
+                (real_len as usize, None, None)
+            );
+            let others = |l: &Layout| -> Vec<Cell> {
+                l.cells.iter().filter(|c| c.slot != 4).cloned().collect()
+            };
+            assert_eq!(others(&l), others(&nominal));
+        }
+    }
+
+    #[test]
     fn a_missing_module_leaves_no_cell_and_bad_status() {
         let l = layout_with(|m| {
             m.slots.pop();

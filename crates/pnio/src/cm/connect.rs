@@ -361,6 +361,10 @@ fn check_iocr_data_length(
 /// `NoSubmodule` and a different `SubmoduleIdentNumber` or input or output length is
 /// `Wrong` (in a [`ModuleState::Proper`] module). Real idents are the model's, `0` when
 /// absent. Only a submodule matching in every respect is exchanged.
+///
+/// A malformed request naming the same `(api, slot)` twice with different
+/// `ModuleIdentNumber`s gets one module entry whose state is that of the first entry
+/// found to differ; each entry's submodules are classified against its own ident.
 fn classify_expected(req: &ConnectReq, model: &DeviceModel) -> (Vec<ExpectedIo>, Vec<ModuleDiff>) {
     let mut expected: Vec<ExpectedIo> = Vec::new();
     let mut module_diff: Vec<ModuleDiff> = Vec::new();
@@ -424,14 +428,6 @@ fn classify_expected(req: &ConnectReq, model: &DeviceModel) -> (Vec<ExpectedIo>,
             {
                 Some(d) => d.submodules.extend(submodules),
                 None => {
-                    log::warn!(
-                        "Connect: slot {} (API {:#x}) differs: {:?}, expected module {:#x}, real {:#x}",
-                        api.slot,
-                        api.api,
-                        state,
-                        api.module_ident,
-                        real_module_ident
-                    );
                     module_diff.push(ModuleDiff {
                         api: api.api,
                         slot: api.slot,
@@ -519,6 +515,24 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
         log::info!(
             "Output CR requested a device-selected FrameID; selected {:#06x}",
             output_cr.frame_id
+        );
+    }
+
+    // Logged only once the Connect is accepted: a refused one reports no difference.
+    for d in &module_diff {
+        let expected_module_ident = req
+            .expected
+            .iter()
+            .flat_map(|b| &b.apis)
+            .find(|a| a.api == d.api && a.slot == d.slot)
+            .map_or(0, |a| a.module_ident);
+        log::warn!(
+            "Connect: slot {} (API {:#x}) differs: {:?}, expected module {:#x}, real {:#x}",
+            d.slot,
+            d.api,
+            d.state,
+            expected_module_ident,
+            d.real_module_ident
         );
     }
 
@@ -785,6 +799,10 @@ mod tests {
             diff_of(|m| m.slots[4].submodules[0].input_len = 4).module_diff,
             module(Proper, 0x40, sub(Wrong, 0x140))
         );
+        assert_eq!(
+            diff_of(|m| m.slots[4].submodules[0].output_len = 4).module_diff,
+            module(Proper, 0x40, sub(Wrong, 0x140))
+        );
     }
 
     #[test]
@@ -797,7 +815,7 @@ mod tests {
 
     #[test]
     fn a_slot_expected_twice_gives_one_module_entry() {
-        // Review Focus 1
+        // A (slot, subslot) expected twice is classified once, in one module entry.
         let mut r = req();
         let dup = r
             .expected
@@ -816,7 +834,7 @@ mod tests {
 
     #[test]
     fn a_non_zero_api_is_echoed() {
-        // Review Focus 5
+        // The module entry carries the request's API, not a hard-coded 0.
         let mut r = req();
         r.expected
             .iter_mut()

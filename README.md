@@ -144,8 +144,8 @@ application samples, controller‑side abort detected in 0.65 ms on device stop.
 ## Limitations (0.2)
 
 - **No process alarms** (OB40), manufacturer‑specific diagnosis codes, plug/pull alarms,
-  `ModuleDiffBlock`, or diagnosis record reads (`0xF820`, `0xF00C`, `0xF80C` — answered "invalid
-  index"; the PDEV reads `0xF841`/`0xF842` are served).
+  or diagnosis record reads (`0xF820`, `0xF00C`, `0xF80C` — answered "invalid index"; the PDEV
+  reads `0xF841`/`0xF842` are served).
 - **PDEV / LLDP / DCP Set, what the bench has not shown**: TIA V21 never wrote I&M1‑3 to the
   device, under `PNIO_Version="V2.31"` either, so that write path is unit‑tested only; so are
   PDPortDataAdjust, CheckMAUType and DCP ResetToFactory `5/6`, which TIA did not send. The
