@@ -641,12 +641,13 @@ mod tests {
 
     #[test]
     fn rejected_connect_stays_idle_with_status() {
-        let mut ar = Ar::new({
-            let mut m = DeviceModel::pnet_sample(MAC);
-            m.slots.pop();
-            m
-        });
-        let a = ar.on(connect(), t0());
+        let mut ar = ar();
+        let mut req = match connect() {
+            Event::ConnectReq(c) => c,
+            _ => unreachable!(),
+        };
+        req.ar.ar_type = 6; // structural: not an IOCARSingle
+        let a = ar.on(Event::ConnectReq(req), t0());
         assert!(
             matches!(&a[0], Action::Respond { status, blocks } if !status.is_ok() && blocks.is_empty())
         );

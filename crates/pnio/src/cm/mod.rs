@@ -20,7 +20,7 @@ pub use block::{
     ty, AlarmCrBlockReq, ArBlockReq, BlockHeader, Cursor, DataDescription, ExpectedApi,
     ExpectedSubmodule, ExpectedSubmoduleBlockReq, IocrApi, IocrBlockReq, IocrObject,
 };
-pub use connect::{build_connect_res, validate, ArParams, ConnectReq, IocrParams};
+pub use connect::{build_connect_res, validate, ArParams, ConnectReq, ExpectedIo, IocrParams};
 pub use control::{app_ready_req, cmd, prm_end_done, release_done, ControlBlock};
 pub use diff::{write_module_diff_block, ModuleDiff, ModuleState, SubmoduleDiff, SubmoduleState};
 pub use model::{DeviceModel, SlotModel, SubmoduleModel};
@@ -1160,28 +1160,19 @@ mod tests {
 
     #[test]
     fn rejected_connect_has_error_status_and_no_blocks() {
-        let mut cm = Cm::new(
-            {
-                let mut m = DeviceModel::pnet_sample(MAC);
-                m.slots.pop();
-                m
-            },
-            Uuid::NIL,
-        );
-        let o = cm
-            .handle_datagram(&pdu("connect_req"), cpu(), Instant::now())
-            .unwrap();
+        let mut cm = Cm::new(DeviceModel::pnet_sample(MAC), Uuid::NIL);
+        let mut req = pdu("connect_req");
+        // ARBlockReq.ARType at PDU offset 106..108: 6 is not an IOCARSingle.
+        req[106..108].copy_from_slice(&6u16.to_be_bytes());
+        let o = cm.handle_datagram(&req, cpu(), Instant::now()).unwrap();
         let (n, blocks) =
             crate::rpc::NdrResponse::parse(&o.send[0].bytes[80..], crate::rpc::Drep::BIG).unwrap();
         assert_eq!(
             PnioStatus(n.status),
-            PnioStatus::connect_reject(
-                ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::SLOT
-            )
+            PnioStatus::connect_reject(ConnectBlock::ArBlock, ar_field::AR_TYPE)
         );
         assert_eq!(
-            n.status, 0xdb81_0306,
+            n.status, 0xdb81_0104,
             "what the controller's diagnostics decode"
         );
         assert!(blocks.is_empty());

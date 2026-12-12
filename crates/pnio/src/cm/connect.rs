@@ -2,6 +2,9 @@
 //! validates them against a `DeviceModel`, extracts the AR parameters, and builds
 //! the Connect response's PNIO blocks (byte-exact against the p-net golden capture).
 
+use super::diff::{
+    write_module_diff_block, ModuleDiff, ModuleState, SubmoduleDiff, SubmoduleState,
+};
 use super::model::DeviceModel;
 use super::status::{
     alarm_cr_field, ar_field, block_field, expected_submodule_field, iocr_field, CmrpcReason,
@@ -209,6 +212,29 @@ pub struct ArParams {
     /// `AlarmCRBlockReq.AlarmCRTagHeaderLow`: the VLAN TCI negotiated for the Low
     /// priority alarm channel.
     pub alarm_tag_low: u16,
+    /// The request's expected submodules, in request order; the first occurrence of a
+    /// `(slot, subslot)` wins.
+    pub expected: Vec<ExpectedIo>,
+    /// The expected modules that differ from the model, as the ModuleDiffBlock of the
+    /// Connect response reports them; empty when everything matches.
+    pub module_diff: Vec<ModuleDiff>,
+}
+
+/// One expected submodule of the request: the lengths the controller laid the frame
+/// out with, and whether it matches the device (exchanged) or differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedIo {
+    /// Slot number.
+    pub slot: u16,
+    /// Subslot number.
+    pub subslot: u16,
+    /// Input data length the controller expects, in bytes (`0` if none).
+    pub input_len: u16,
+    /// Output data length the controller expects, in bytes (`0` if none).
+    pub output_len: u16,
+    /// `true` if the model's submodule matches the expectation (idents and lengths),
+    /// `false` if it differs or is absent.
+    pub exchanged: bool,
 }
 
 /// One Communication Relationship's negotiated parameters, extracted from its
@@ -274,18 +300,18 @@ fn select_output_frame_id(input_frame_id: u16) -> u16 {
         .unwrap_or(0x8001)
 }
 
-/// Validate one IOCR's structure and DataLength against the model: exactly one API
-/// (else reject `(IocrBlock, NumberOfAPIs)`); every IODataObject must fit
-/// `frame_offset + model_len + 1` (payload plus its trailing IOPS byte), and every
-/// IOCS object must fit `frame_offset + 1` (else reject `(IocrBlock, DataLength)`).
-/// `model_len` is the model submodule's `input_len` for the Input CR or `output_len`
-/// for the Output CR (`is_output_cr`). An IODataObject referring to a (slot, subslot)
-/// absent from the model is also rejected here (normally caught by the
-/// ExpectedSubmodule check, but guarded independently since this check looks the
-/// submodule up itself).
+/// Validate one IOCR's structure and DataLength against the expected submodules:
+/// exactly one API (else reject `(IocrBlock, NumberOfAPIs)`); every IODataObject must
+/// fit `frame_offset + expected_len + 1` (payload plus its trailing IOPS byte), and
+/// every IOCS object must fit `frame_offset + 1` (else reject `(IocrBlock,
+/// DataLength)`). `expected_len` is the controller's expected `input_len` for the
+/// Input CR or `output_len` for the Output CR (`is_output_cr`): the frame is laid out
+/// with the controller's lengths, whether the submodule matches the model or not. An
+/// IODataObject or IOCS object referring to a (slot, subslot) absent from `expected`
+/// is also rejected with `(IocrBlock, DataLength)`.
 fn check_iocr_data_length(
     cr: &IocrBlockReq,
-    model: &DeviceModel,
+    expected: &[ExpectedIo],
     is_output_cr: bool,
 ) -> Result<(), PnioStatus> {
     if cr.apis.len() != 1 {
@@ -295,20 +321,27 @@ fn check_iocr_data_length(
         ));
     }
     let too_small = PnioStatus::connect_reject(ConnectBlock::IocrBlock, iocr_field::DATA_LENGTH);
+    let find = |obj: &IocrObject| {
+        expected
+            .iter()
+            .find(|e| e.slot == obj.slot && e.subslot == obj.subslot)
+            .ok_or(too_small)
+    };
     let api = &cr.apis[0];
     for obj in &api.io_data {
-        let sm = model.find(obj.slot, obj.subslot).ok_or(too_small)?;
-        let model_len = if is_output_cr {
-            sm.output_len
+        let e = find(obj)?;
+        let expected_len = if is_output_cr {
+            e.output_len
         } else {
-            sm.input_len
+            e.input_len
         };
-        let end = obj.frame_offset as u32 + model_len as u32 + 1;
+        let end = obj.frame_offset as u32 + expected_len as u32 + 1;
         if end > cr.data_length as u32 {
             return Err(too_small);
         }
     }
     for obj in &api.iocs {
+        find(obj)?;
         let end = obj.frame_offset as u32 + 1;
         if end > cr.data_length as u32 {
             return Err(too_small);
@@ -317,10 +350,108 @@ fn check_iocr_data_length(
     Ok(())
 }
 
+/// Classify the request's expected submodules against `model`: the expected list (in
+/// request order, the first occurrence of a `(slot, subslot)` wins and is classified
+/// once) and the differing modules, one [`ModuleDiff`] per `(api, slot)`.
+///
+/// No such slot is [`ModuleState::NoModule`] with no submodule entries; a different
+/// `ModuleIdentNumber` is [`ModuleState::Substitute`], every requested submodule then
+/// [`SubmoduleState::Wrong`] if the subslot exists, else
+/// [`SubmoduleState::NoSubmodule`]; with the module matching, a missing subslot is
+/// `NoSubmodule` and a different `SubmoduleIdentNumber` or input or output length is
+/// `Wrong` (in a [`ModuleState::Proper`] module). Real idents are the model's, `0` when
+/// absent. Only a submodule matching in every respect is exchanged.
+fn classify_expected(req: &ConnectReq, model: &DeviceModel) -> (Vec<ExpectedIo>, Vec<ModuleDiff>) {
+    let mut expected: Vec<ExpectedIo> = Vec::new();
+    let mut module_diff: Vec<ModuleDiff> = Vec::new();
+    for block in &req.expected {
+        for api in &block.apis {
+            let slot_model = model.slots.iter().find(|s| s.slot == api.slot);
+            let (state, real_module_ident) = match slot_model {
+                None => (ModuleState::NoModule, 0),
+                Some(s) if s.module_ident != api.module_ident => {
+                    (ModuleState::Substitute, s.module_ident)
+                }
+                Some(s) => (ModuleState::Proper, s.module_ident),
+            };
+            let mut submodules = Vec::new();
+            for sm in &api.submodules {
+                if expected
+                    .iter()
+                    .any(|e| e.slot == api.slot && e.subslot == sm.subslot)
+                {
+                    continue;
+                }
+                let input_len = sm.input.map(|d| d.data_length).unwrap_or(0);
+                let output_len = sm.output.map(|d| d.data_length).unwrap_or(0);
+                let real = model.find(api.slot, sm.subslot);
+                let differs = match (state, real) {
+                    (ModuleState::NoModule, _) => None,
+                    (_, None) => Some((SubmoduleState::NoSubmodule, 0)),
+                    (ModuleState::Substitute, Some(m)) => {
+                        Some((SubmoduleState::Wrong, m.submodule_ident))
+                    }
+                    (ModuleState::Proper, Some(m))
+                        if m.submodule_ident != sm.submodule_ident
+                            || m.input_len != input_len
+                            || m.output_len != output_len =>
+                    {
+                        Some((SubmoduleState::Wrong, m.submodule_ident))
+                    }
+                    (ModuleState::Proper, Some(_)) => None,
+                };
+                if let Some((sub_state, real_submodule_ident)) = differs {
+                    submodules.push(SubmoduleDiff {
+                        subslot: sm.subslot,
+                        state: sub_state,
+                        real_submodule_ident,
+                    });
+                }
+                expected.push(ExpectedIo {
+                    slot: api.slot,
+                    subslot: sm.subslot,
+                    input_len,
+                    output_len,
+                    exchanged: state == ModuleState::Proper && differs.is_none(),
+                });
+            }
+            if state == ModuleState::Proper && submodules.is_empty() {
+                continue;
+            }
+            match module_diff
+                .iter_mut()
+                .find(|d| d.api == api.api && d.slot == api.slot)
+            {
+                Some(d) => d.submodules.extend(submodules),
+                None => {
+                    log::warn!(
+                        "Connect: slot {} (API {:#x}) differs: {:?}, expected module {:#x}, real {:#x}",
+                        api.slot,
+                        api.api,
+                        state,
+                        api.module_ident,
+                        real_module_ident
+                    );
+                    module_diff.push(ModuleDiff {
+                        api: api.api,
+                        slot: api.slot,
+                        state,
+                        real_module_ident,
+                        submodules,
+                    });
+                }
+            }
+        }
+    }
+    (expected, module_diff)
+}
+
 /// Validate a Connect request against `model`, extracting the AR parameters on
-/// success. A rejection names the offending block and field (see
-/// [`PnioStatus::connect_reject`]) or, for a missing or surplus IOCR, the CMRPC
-/// reason (see [`PnioStatus::connect_reject_cmrpc`]).
+/// success. Only structural faults are refused: a rejection names the offending block
+/// and field (see [`PnioStatus::connect_reject`]) or, for a missing or surplus IOCR,
+/// the CMRPC reason (see [`PnioStatus::connect_reject_cmrpc`]). Expected modules that
+/// differ from the model are accepted and classified into [`ArParams::module_diff`],
+/// their submodules marked not exchanged in [`ArParams::expected`].
 pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioStatus> {
     if req.ar.ar_type != 1 {
         return Err(PnioStatus::connect_reject(
@@ -368,56 +499,12 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
             iocr_field::FRAME_ID,
         ));
     }
-    // Run before `check_iocr_data_length`: an identity or size mismatch against the
-    // model is a more specific diagnosis (ExpectedSubmodule) than the data-length
-    // guard's generic reject for the same missing lookup. Identity (module/submodule
-    // ident) is checked before size, per field: `SlotNumber` (no such slot),
-    // `ModuleIdentNumber`, then `SubslotNumber` (no such submodule),
-    // `SubmoduleIdentNumber`, and `SubmoduleDataLength` (found, but the wrong length).
-    for block in &req.expected {
-        for api in &block.apis {
-            let Some(slot_model) = model.slots.iter().find(|s| s.slot == api.slot) else {
-                return Err(PnioStatus::connect_reject(
-                    ConnectBlock::ExpectedSubmodule,
-                    expected_submodule_field::SLOT,
-                ));
-            };
-            if slot_model.module_ident != api.module_ident {
-                return Err(PnioStatus::connect_reject(
-                    ConnectBlock::ExpectedSubmodule,
-                    expected_submodule_field::MODULE_IDENT,
-                ));
-            }
-            for sm in &api.submodules {
-                let m = match model.find(api.slot, sm.subslot) {
-                    Some(m) => m,
-                    None => {
-                        return Err(PnioStatus::connect_reject(
-                            ConnectBlock::ExpectedSubmodule,
-                            expected_submodule_field::SUBSLOT,
-                        ))
-                    }
-                };
-                if m.submodule_ident != sm.submodule_ident {
-                    return Err(PnioStatus::connect_reject(
-                        ConnectBlock::ExpectedSubmodule,
-                        expected_submodule_field::SUBMODULE_IDENT,
-                    ));
-                }
-                let input_len = sm.input.map(|d| d.data_length).unwrap_or(0);
-                let output_len = sm.output.map(|d| d.data_length).unwrap_or(0);
-                if m.input_len != input_len || m.output_len != output_len {
-                    return Err(PnioStatus::connect_reject(
-                        ConnectBlock::ExpectedSubmodule,
-                        expected_submodule_field::SUBMODULE_DATA_LENGTH,
-                    ));
-                }
-            }
-        }
-    }
-
-    check_iocr_data_length(input, model, false)?;
-    check_iocr_data_length(output, model, true)?;
+    // A difference against the model is not refused: it is classified (see
+    // `classify_expected`), the differing submodules are not exchanged, and the frame
+    // stays laid out with the controller's lengths, which the IOCRs are checked against.
+    let (expected, module_diff) = classify_expected(req, model);
+    check_iocr_data_length(input, &expected, false)?;
+    check_iocr_data_length(output, &expected, true)?;
 
     if req.alarm_cr.alarm_cr_type != 1 {
         return Err(PnioStatus::connect_reject(
@@ -452,6 +539,8 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
         alarm_ref_local: 0,
         alarm_tag_high: req.alarm_cr.tag_header_high,
         alarm_tag_low: req.alarm_cr.tag_header_low,
+        expected,
+        module_diff,
     })
 }
 
@@ -462,13 +551,16 @@ pub fn validate(req: &ConnectReq, model: &DeviceModel) -> Result<ArParams, PnioS
 /// Build the Connect response's PNIO blocks: ARBlockRes, IOCRBlockRes x2 (input then
 /// output — that order is assumed, not read back from the request: every PROFINET
 /// engineering tool sends it that way, but nothing here re-derives it from
-/// `ArParams`), AlarmCRBlockRes, and ARServerBlockRes for Advanced Startup only.
+/// `ArParams`), AlarmCRBlockRes, a ModuleDiffBlock when some expected module differs
+/// ([`ArParams::module_diff`] not empty), and ARServerBlockRes for Advanced Startup
+/// only.
 pub fn build_connect_res(params: &ArParams, model: &DeviceModel) -> Vec<u8> {
     let mut out = Vec::new();
     write_ar_block_res(&mut out, params, model);
     write_iocr_block_res(&mut out, 1, &params.input_cr);
     write_iocr_block_res(&mut out, 2, &params.output_cr);
     write_alarm_cr_block_res(&mut out, model.max_alarm_data_length);
+    write_module_diff_block(&mut out, &params.module_diff);
     if params.advanced_startup {
         write_ar_server_block_res(&mut out, &model.station_name);
     }
@@ -626,41 +718,146 @@ mod tests {
         assert!(validate(&r, &model).unwrap().advanced_startup);
     }
 
+    fn diff_of(mutate: impl FnOnce(&mut DeviceModel)) -> ArParams {
+        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
+        mutate(&mut model);
+        validate(&req(), &model).unwrap()
+    }
+    fn sub(state: SubmoduleState, ident: u32) -> Vec<SubmoduleDiff> {
+        vec![SubmoduleDiff {
+            subslot: 1,
+            state,
+            real_submodule_ident: ident,
+        }]
+    }
+    fn module(state: ModuleState, ident: u32, submodules: Vec<SubmoduleDiff>) -> Vec<ModuleDiff> {
+        vec![ModuleDiff {
+            api: 0,
+            slot: 4,
+            state,
+            real_module_ident: ident,
+            submodules,
+        }]
+    }
+
     #[test]
-    fn mismatching_module_is_rejected_with_explicit_status() {
-        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
-        model.slots[4].submodules[0].input_len = 4; // Echo expects 8
-        let err = validate(&req(), &model).unwrap_err();
+    fn a_matching_request_has_no_diff_and_every_submodule_exchanged() {
+        let p = diff_of(|_| {});
+        assert!(p.module_diff.is_empty());
+        assert_eq!(p.expected.len(), 7);
+        assert!(p.expected.iter().all(|e| e.exchanged));
+        let echo = p.expected.iter().find(|e| e.slot == 4).unwrap();
+        assert_eq!((echo.subslot, echo.input_len, echo.output_len), (1, 8, 8));
+    }
+
+    #[test]
+    fn each_difference_is_classified_per_the_design_table() {
+        use ModuleState::*;
+        use SubmoduleState::*;
         assert_eq!(
-            err,
-            PnioStatus::connect_reject(
-                ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::SUBMODULE_DATA_LENGTH
-            )
+            diff_of(|m| {
+                m.slots.pop();
+            })
+            .module_diff,
+            module(NoModule, 0, vec![])
         );
-        assert_eq!(err.to_u32(), 0xdb81_030e);
-        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
-        model.slots.pop(); // slot 4 missing
-        let err = validate(&req(), &model).unwrap_err();
         assert_eq!(
-            err,
-            PnioStatus::connect_reject(
-                ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::SLOT
-            )
+            diff_of(|m| m.slots[4].module_ident = 0x41).module_diff,
+            module(Substitute, 0x41, sub(Wrong, 0x140))
         );
-        assert_eq!(err.to_u32(), 0xdb81_0306);
-        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
-        model.slots[4].submodules.clear(); // slot 4 present, its subslot 1 missing
-        let err = validate(&req(), &model).unwrap_err();
         assert_eq!(
-            err,
-            PnioStatus::connect_reject(
-                ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::SUBSLOT
-            )
+            diff_of(|m| {
+                m.slots[4].module_ident = 0x41;
+                m.slots[4].submodules.clear();
+            })
+            .module_diff,
+            module(Substitute, 0x41, sub(NoSubmodule, 0))
         );
-        assert_eq!(err.to_u32(), 0xdb81_030a);
+        assert_eq!(
+            diff_of(|m| m.slots[4].submodules.clear()).module_diff,
+            module(Proper, 0x40, sub(NoSubmodule, 0))
+        );
+        assert_eq!(
+            diff_of(|m| m.slots[4].submodules[0].submodule_ident = 0x141).module_diff,
+            module(Proper, 0x40, sub(Wrong, 0x141))
+        );
+        assert_eq!(
+            diff_of(|m| m.slots[4].submodules[0].input_len = 4).module_diff,
+            module(Proper, 0x40, sub(Wrong, 0x140))
+        );
+    }
+
+    #[test]
+    fn a_differing_submodule_keeps_the_controllers_lengths_and_is_not_exchanged() {
+        let p = diff_of(|m| m.slots[4].submodules[0].input_len = 4);
+        let e = p.expected.iter().find(|e| e.slot == 4).unwrap();
+        assert_eq!((e.input_len, e.output_len, e.exchanged), (8, 8, false));
+        assert_eq!(p.expected.iter().filter(|e| !e.exchanged).count(), 1);
+    }
+
+    #[test]
+    fn a_slot_expected_twice_gives_one_module_entry() {
+        // Review Focus 1
+        let mut r = req();
+        let dup = r
+            .expected
+            .iter()
+            .find(|b| b.apis[0].slot == 4)
+            .unwrap()
+            .clone();
+        r.expected.push(dup);
+        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
+        model.slots[4].submodules[0].submodule_ident = 0x141;
+        let p = validate(&r, &model).unwrap();
+        assert_eq!(p.module_diff.len(), 1);
+        assert_eq!(p.module_diff[0].submodules.len(), 1);
+        assert_eq!(p.expected.iter().filter(|e| e.slot == 4).count(), 1);
+    }
+
+    #[test]
+    fn a_non_zero_api_is_echoed() {
+        // Review Focus 5
+        let mut r = req();
+        r.expected
+            .iter_mut()
+            .find(|b| b.apis[0].slot == 4)
+            .unwrap()
+            .apis[0]
+            .api = 0x100;
+        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
+        model.slots.pop();
+        assert_eq!(validate(&r, &model).unwrap().module_diff[0].api, 0x100);
+    }
+
+    #[test]
+    fn an_iocr_object_outside_the_expected_list_is_refused() {
+        let too_small =
+            PnioStatus::connect_reject(ConnectBlock::IocrBlock, iocr_field::DATA_LENGTH);
+        let model = DeviceModel::pnet_sample(DEVICE_MAC);
+        let mut r = req();
+        r.expected.retain(|b| b.apis[0].slot != 4); // IOCRs still point at slot 4
+        assert_eq!(validate(&r, &model).unwrap_err(), too_small);
+        let mut r = req();
+        r.iocrs[0].apis[0].iocs[0].slot = 9; // IOCS object, unknown slot
+        assert_eq!(validate(&r, &model).unwrap_err(), too_small);
+    }
+
+    #[test]
+    fn the_connect_response_carries_the_block_before_the_ar_server_block() {
+        let model = DeviceModel::pnet_sample(DEVICE_MAC);
+        let nominal = build_connect_res(&validate(&req(), &model).unwrap(), &model);
+        let mut differing = model.clone();
+        differing.slots[4].submodules[0].submodule_ident = 0x141;
+        let params = validate(&req(), &differing).unwrap();
+        let res = build_connect_res(&params, &differing);
+        let mut block = Vec::new();
+        write_module_diff_block(&mut block, &params.module_diff);
+        let cut = nominal.len() - 20; // ARServerBlockRes of "rt-labs-dev": 20 bytes
+        assert_eq!(block.len(), 32);
+        assert_eq!(res.len(), nominal.len() + 32);
+        assert_eq!(&res[..cut], &nominal[..cut]);
+        assert_eq!(&res[cut..cut + 32], &block[..]);
+        assert_eq!(&res[cut + 32..], &nominal[cut..]);
     }
 
     #[test]
@@ -682,36 +879,6 @@ mod tests {
         extra.iocr_type = 4;
         r.iocrs.push(extra);
         assert_eq!(validate(&r, &model).unwrap_err(), expected);
-    }
-
-    #[test]
-    fn mismatching_module_ident_is_rejected() {
-        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
-        model.slots[1].module_ident = 0x99; // was 0x30
-        let err = validate(&req(), &model).unwrap_err();
-        assert_eq!(
-            err,
-            PnioStatus::connect_reject(
-                ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::MODULE_IDENT
-            )
-        );
-        assert_eq!(err.to_u32(), 0xdb81_0307);
-    }
-
-    #[test]
-    fn mismatching_submodule_ident_is_rejected() {
-        let mut model = DeviceModel::pnet_sample(DEVICE_MAC);
-        model.slots[4].submodules[0].submodule_ident = 0x999; // was 0x140
-        let err = validate(&req(), &model).unwrap_err();
-        assert_eq!(
-            err,
-            PnioStatus::connect_reject(
-                ConnectBlock::ExpectedSubmodule,
-                expected_submodule_field::SUBMODULE_IDENT
-            )
-        );
-        assert_eq!(err.to_u32(), 0xdb81_030b);
     }
 
     #[test]
