@@ -60,8 +60,7 @@ What the bench confirmed and what still comes from the Wireshark dissector only 
 
 ## Next — planned
 
-- **Process alarms** (OB40), plug/pull alarms, `ModuleDiffBlock`, manufacturer-specific
-  diagnosis codes.
+- **Process alarms** (OB40), plug/pull alarms, manufacturer-specific diagnosis codes.
 - **Diagnosis and AR record reads** (`0x800x`, `0xF80C`, `0xF820`, `0xF00C`), answered
   "invalid index" today.
 - **API clean-up before 1.0**: hide the internal modules from the documentation, trim the public

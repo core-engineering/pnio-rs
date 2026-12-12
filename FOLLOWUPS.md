@@ -150,9 +150,9 @@ Open points recorded from the AR-establishment HIL run (`docs/bench-pnet-device.
   `stale_abort_does_not_tear_down_an_ar_rebuilt_in_the_same_step`) answer a second AR's call
   (seq_num 1 or more) with the captured `appready_res` (seq_num 0). Adding the check needs
   those tests to renumber the replayed Response like they renumber the requests.
-- **`ModuleDiffBlock`** — not produced by our Connect response; a config mismatch is currently
-  rejected with an explicit status rather than reported via `ModuleDiffBlock`. Revisit when
-  partial/mismatched module plugging needs to be supported.
+- ✅ **`ModuleDiffBlock`** — produced since the module-diff work (unreleased): a Connect with
+  differing modules is accepted and the differences reported in the Connect response and the
+  ApplicationReady. What stays open: *From the ModuleDiffBlock work* below.
 - **`PACKET_AUXDATA` / VLAN tag visibility**: `eno2` has `rx-vlan-offload: on`, so the kernel
   untags before delivery to `AfPacketTransport`; reading the original VLAN tag (priority) needs
   `PACKET_AUXDATA`, not yet implemented. Plan 4 (RTC1 priority tagging).
@@ -339,8 +339,9 @@ and I&M0-3 (`docs/design/2026-08-30-pnio-alarm-diag-im-design.md`):
   `ExtChannelDiagnosis` (USI `0x8002`, `alarm::rta::ExtChannelDiagnosis`) is parse-only today —
   the codec decodes it but `diag::DiagStore` only ever builds the plain `ChannelDiagnosis` (USI
   `0x8000`); qualified channel diagnosis (`0x8003`) is not implemented either.
-- **Plug/pull/return-of-submodule alarms and `ModuleDiffBlock`** are not produced — carried over
-  from the Plan 3 follow-up on `ModuleDiffBlock`, still open.
+- **Plug/pull/return-of-submodule alarms** are not produced — carried over from the Plan 3
+  follow-up on `ModuleDiffBlock`, still open (the `ModuleDiffBlock` itself is now produced at
+  Connect, see *From the ModuleDiffBlock work*).
 - **Diagnosis record reads** (`0x800A..0x800C`, `0xF80C`, `0xE00x`) still answer PNIORW "invalid
   index": TIA's *Channel diagnostics* page issued none in the Plan 5 capture (the CPU keeps the
   state it learned from alarms), so only `0xAFF0..=0xAFF3` moved off "invalid index".
@@ -526,3 +527,25 @@ Found during implementation:
   end-to-end `check_written_over_rpc_against_a_mismatching_peer_raises_the_port_alarm` (RPC
   Write → `CmOutput.pdev` → `DiagStore` → alarm), but the other mismatch tests still bypass
   the record path.
+
+## From the ModuleDiffBlock work
+
+Design: `docs/design/2026-12-12-pnio-module-diff-design.md`. Unit- and device-tested with mock
+transports; the bench runs it lists (`--module-ident 2:0x1ff`, `--without-slot 2`, the nominal
+project) are still to do, and they are what checks the three calls below.
+
+Calls made in the design, to check on the bench:
+
+- **"Substitute" (3) rather than "wrong module" (1)** for a differing ModuleIdentNumber, as
+  Table 652 advises. If TIA reads it badly, switch to 1.
+- **BAD status coded "detected by IO device"** (`0x40`) on the differing submodules.
+- **A data-length difference with matching identities is reported as "wrong"** (`0x9000`).
+
+Left out on purpose, still open:
+
+- **Reading the block as a record** (`0xE002` and its per-API/slot/subslot variants): goes with
+  the diagnosis record reads.
+- **Substitution**: running a submodule whose identity differs but whose data fits.
+- **Changes while the AR runs**: plug, pull and return-of-submodule alarms, and the
+  `ModuleDiffBlock` of a `PrmBegin` sequence.
+- **Ownership states other than "owned by this AR"** (shared device, supervisor).

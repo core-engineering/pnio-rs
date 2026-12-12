@@ -1,6 +1,6 @@
 # ModuleDiffBlock: accept a Connect whose expected modules differ — design
 
-Date: 2026-12-12. Status: approved by Camille 2026-12-12 (typed API on a differing slot: fails with the existing errors).
+Date: 2026-12-12. Status: approved 2026-12-12 (typed API on a differing slot: fails with the existing errors).
 
 ## Why
 
@@ -95,8 +95,8 @@ submodule).
 
 Submodules the device has and the controller does not expect are not reported (as today).
 
-`validate` returns the AR parameters plus the diff (empty in the nominal case) instead of
-refusing on these five cases. The corresponding rejection codes (ExpectedSubmodule fields 6,
+`validate` keeps its return type: instead of refusing on these five cases, it puts the diff
+(empty in the nominal case) in the `ArParams` it returns. The corresponding rejection codes (ExpectedSubmodule fields 6,
 7, 10, 11, 14) are no longer produced; the constants stay for the parse errors that use the
 block. The device logs one `warn` line per differing module.
 
@@ -181,5 +181,5 @@ empty. The AR state machine keeps the diff from Connect to ApplicationReady.
 ## Compatibility
 
 Behaviour change, minor version bump (0.3.0, together with `busy_wait`): a mismatching project
-that was refused now connects with the module in fault. `validate`'s return type and
-`ArParams` change (public but internal-facing modules).
+that was refused now connects with the module in fault. `validate` keeps its return type, the
+diff is in `ArParams`, which gains fields (public but internal-facing modules).

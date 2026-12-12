@@ -28,6 +28,10 @@ hardware‑in‑the‑loop: a 12 h 51 soak at 500 µs with 0 missed cycles, tick
   isolated core, memory locked. 500 µs and 1 ms send clocks held against a real controller.
 - **AR establishment** (`cm`, `rpc`): DCE‑RPC Connect / Write / PrmEnd / ApplicationReady /
   Release, controller reconnect, record reads and writes.
+- **Module differences** (`cm`): a controller whose project expects other modules than the
+  device has still connects. The differences go back in a `ModuleDiffBlock`, the differing
+  submodules are sent with a BAD status, the others exchange data, and
+  `IoDevice::module_diff()` tells the application which slots are left out.
 - **Discovery** (`dcp`): Identify and Set‑IP on the device side.
 - **Alarm channel** (`alarm`): RTA codec and a sender/receiver with retries, deduplication and
   ERR‑RTA in both directions — the controller learns about a device stop within a millisecond

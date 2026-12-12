@@ -1,11 +1,11 @@
 use clap::Parser;
-use pnio::api::{ApiError, IoDevice, StartOptions};
+use pnio::api::{ApiError, IoDevice, ModuleDiff, StartOptions};
 use pnio::config::{DeviceConfig, Slot};
 use pnio::data::FieldType::*;
 use pnio::device::RtOptions;
 use pnio::diag::{ChannelError, Severity};
 use pnio::im::Im0;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -73,9 +73,13 @@ struct Args {
     no_lldp: bool,
     /// Override the ModuleIdentNumber of a slot: <slot>:<ident> (repeatable; the ident
     /// is decimal or 0x-prefixed hexadecimal). A number the controller does not expect
-    /// makes the device reject the Connect
+    /// makes the device report that module as differing; the cycle then skips its slot
     #[arg(long = "module-ident", value_parser = parse_module_ident)]
     module_ident: Vec<(u16, u32)>,
+    /// Leave a slot out of the device model (repeatable): the controller's expected
+    /// module there is reported as "no module", and the cycle skips that slot
+    #[arg(long = "without-slot")]
+    without_slot: Vec<u16>,
     /// Period of the application loop, us. Lower it along with the update time: a
     /// loop slower than the cycle refreshes the inputs only every few frames
     #[arg(long = "app-period-us", default_value_t = 1000)]
@@ -139,8 +143,15 @@ fn parse_diag_spec(s: &str) -> Result<DiagSpec, String> {
 }
 
 /// Same builder as `gen_gsdml`'s `sample_config` (inline copy — see the module doc: each
-/// bring-up example stays standalone).
-fn sample_config(station: &str, idents: &[(u16, u32)], shared: bool) -> DeviceConfig {
+/// bring-up example stays standalone), minus the slots in `without` (`--without-slot`).
+/// An ident given for a slot left out is dropped with it.
+fn sample_config(
+    station: &str,
+    idents: &[(u16, u32)],
+    without: &[u16],
+    shared: bool,
+) -> DeviceConfig {
+    let kept = |slot: u16| !without.contains(&slot);
     if shared {
         let mut b = DeviceConfig::builder(station)
             .station_type("pnio shared module trial")
@@ -149,13 +160,18 @@ fn sample_config(station: &str, idents: &[(u16, u32)], shared: bool) -> DeviceCo
                 ..Im0::default()
             })
             .identity(0xFFFF, 0x0002)
-            .min_device_interval(32)
-            .submodule(Slot(1), "io module", &[Real, Real], &[Bool; 8])
-            .submodule(Slot(2), "io module", &[Real, Real], &[Bool; 8])
-            .input(Slot(3), &[Bool; 16])
-            .module_ident(Slot(1), 0x200)
-            .module_ident(Slot(2), 0x200);
-        for (slot, ident) in idents {
+            .min_device_interval(32);
+        for slot in [1, 2] {
+            if kept(slot) {
+                b = b
+                    .submodule(Slot(slot), "io module", &[Real, Real], &[Bool; 8])
+                    .module_ident(Slot(slot), 0x200);
+            }
+        }
+        if kept(3) {
+            b = b.input(Slot(3), &[Bool; 16]);
+        }
+        for (slot, ident) in idents.iter().filter(|(slot, _)| kept(*slot)) {
             b = b.module_ident(Slot(*slot), *ident);
         }
         return b.build().expect("shared config is valid");
@@ -169,15 +185,54 @@ fn sample_config(station: &str, idents: &[(u16, u32)], shared: bool) -> DeviceCo
             ..Im0::default()
         })
         .identity(0xFFFF, 0x0001)
-        .min_device_interval(32)
-        .input(Slot(1), &[Real; 16])
-        .input(Slot(2), &[Bool; 32])
-        .output(Slot(3), &[Real; 16])
-        .output(Slot(4), &[Bool; 32]);
-    for (slot, ident) in idents {
+        .min_device_interval(32);
+    if kept(1) {
+        b = b.input(Slot(1), &[Real; 16]);
+    }
+    if kept(2) {
+        b = b.input(Slot(2), &[Bool; 32]);
+    }
+    if kept(3) {
+        b = b.output(Slot(3), &[Real; 16]);
+    }
+    if kept(4) {
+        b = b.output(Slot(4), &[Bool; 32]);
+    }
+    for (slot, ident) in idents.iter().filter(|(slot, _)| kept(*slot)) {
         b = b.module_ident(Slot(*slot), *ident);
     }
     b.build().expect("sample config is valid")
+}
+
+/// Slots the application cycle leaves alone, one bit per slot number: the
+/// `--without-slot` ones, plus, while an AR is up, the ones its `module_diff()` names.
+static SKIP: AtomicU32 = AtomicU32::new(0);
+
+/// Bit mask of `slots` for [`SKIP`] (slots past 31 have no bit: the sample has none).
+fn slot_mask(slots: impl IntoIterator<Item = u16>) -> u32 {
+    slots
+        .into_iter()
+        .fold(0, |m, s| m | 1u32.checked_shl(s.into()).unwrap_or(0))
+}
+
+/// Whether the application cycle skips `slot`.
+fn skipped(slot: u16) -> bool {
+    SKIP.load(Ordering::Relaxed) & slot_mask([slot]) != 0
+}
+
+/// One differing module on one line: slot, state, real ident, then each submodule.
+fn describe_diff(m: &ModuleDiff) -> String {
+    let mut line = format!(
+        "slot {} {:?} real ident {:#x}",
+        m.slot, m.state, m.real_module_ident
+    );
+    for s in &m.submodules {
+        line.push_str(&format!(
+            "; subslot {:#06x} {:?} real ident {:#x}",
+            s.subslot, s.state, s.real_submodule_ident
+        ));
+    }
+    line
 }
 
 /// Set by the SIGINT/SIGTERM handler below; the main loop polls it every 1ms.
@@ -261,8 +316,15 @@ pub fn main() {
         })
         .collect();
 
-    let cfg = sample_config(&a.station, &a.module_ident, a.shared_layout);
+    let cfg = sample_config(
+        &a.station,
+        &a.module_ident,
+        &a.without_slot,
+        a.shared_layout,
+    );
     SHARED.store(a.shared_layout, Ordering::Relaxed);
+    let without_mask = slot_mask(a.without_slot.iter().copied());
+    SKIP.store(without_mask, Ordering::Relaxed);
     let dev = IoDevice::start(
         cfg,
         StartOptions {
@@ -314,6 +376,8 @@ pub fn main() {
     let stats_every = Duration::from_secs(a.stats_every);
     let mut csv = csv_file;
     let mut diags_raised = false;
+    let mut was_ready = false;
+    let mut last_diff: Vec<ModuleDiff> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         let st = dev.ar_state();
         if st != last_ar_state {
@@ -323,6 +387,27 @@ pub fn main() {
             }
             last_ar_state = st;
         }
+
+        // Refresh the skip set each time an AR comes up: the slots this AR's
+        // controller expects differently are not exchanged, so the cycle leaves them
+        // alone instead of failing on them every millisecond.
+        let ready = dev.ready();
+        if ready && !was_ready {
+            let diff = dev.module_diff();
+            for m in &diff {
+                log::warn!("module difference: {}", describe_diff(m));
+            }
+            SKIP.store(
+                without_mask | slot_mask(diff.iter().map(|m| m.slot)),
+                Ordering::Relaxed,
+            );
+            if !diff.is_empty() {
+                last_diff = diff;
+            }
+        } else if !ready && was_ready {
+            SKIP.store(without_mask, Ordering::Relaxed);
+        }
+        was_ready = ready;
 
         // Raise every `--diag` once, the first time the AR (and its I/O layout) is
         // actually up — not on `ar_state()` alone, which can transiently lag the
@@ -452,6 +537,7 @@ pub fn main() {
         started.elapsed().as_secs(),
         &alarm_stats,
         alarm_rx_no_channel,
+        &last_diff,
     );
     if let Err(e) = r {
         log::error!("device loop ended: {e}");
@@ -461,22 +547,27 @@ pub fn main() {
 }
 
 /// One application cycle: mirror QB0..63 (slot 3) -> IB0..63 (slot 1), QB64..67 (slot 4)
-/// -> IB64..67 (slot 2). `NoLayoutYet` (no AR yet, or one still coming up) is not an
-/// error worth reporting — everything else is passed through to the caller's
-/// rate-limited log.
+/// -> IB64..67 (slot 2); a pair runs only if neither of its slots is skipped (see
+/// [`SKIP`]). `NoLayoutYet` (no AR yet, or one still coming up) is not an error worth
+/// reporting — everything else is passed through to the caller's rate-limited log.
 fn run_app_cycle(dev: &IoDevice) -> Result<(), ApiError> {
     if SHARED.load(Ordering::Relaxed) {
         return run_shared_cycle(dev);
     }
-    match dev.outputs(Slot(3)) {
-        Ok(snap) => dev.with_inputs(Slot(1), |w| {
-            for i in 0..16 {
-                w.real(i, snap.real(i)?)?;
-            }
-            Ok(())
-        })?,
-        Err(ApiError::NoLayoutYet) => return Ok(()),
-        Err(e) => return Err(e),
+    if !skipped(3) && !skipped(1) {
+        match dev.outputs(Slot(3)) {
+            Ok(snap) => dev.with_inputs(Slot(1), |w| {
+                for i in 0..16 {
+                    w.real(i, snap.real(i)?)?;
+                }
+                Ok(())
+            })?,
+            Err(ApiError::NoLayoutYet) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    if skipped(4) || skipped(2) {
+        return Ok(());
     }
     match dev.outputs(Slot(4)) {
         Ok(bits) => dev.with_inputs(Slot(2), |w| {
@@ -495,10 +586,15 @@ static SHARED: AtomicBool = AtomicBool::new(false);
 
 /// Application cycle of the shared layout. Slots 1 and 2 (the same module type): REAL 0
 /// is `1000 * slot`, REAL 1 the number of that slot's output bits that are set. Slot 3:
-/// its bits 0..8 mirror slot 1's outputs, 8..16 slot 2's.
+/// its bits 0..8 mirror slot 1's outputs, 8..16 slot 2's. A skipped slot 1 or 2 (see
+/// [`SKIP`]) is neither read nor written and its bits stay false; a skipped slot 3 is
+/// not written.
 fn run_shared_cycle(dev: &IoDevice) -> Result<(), ApiError> {
     let mut all = [false; 16];
     for (k, slot) in [1u16, 2].into_iter().enumerate() {
+        if skipped(slot) {
+            continue;
+        }
         let out = match dev.outputs(Slot(slot)) {
             Ok(o) => o,
             Err(ApiError::NoLayoutYet) => return Ok(()),
@@ -515,12 +611,19 @@ fn run_shared_cycle(dev: &IoDevice) -> Result<(), ApiError> {
             w.real(1, set as f32)
         })?;
     }
-    dev.with_inputs(Slot(3), |w| {
+    if skipped(3) {
+        return Ok(());
+    }
+    // Reached with no layout when slots 1 and 2 are both skipped.
+    match dev.with_inputs(Slot(3), |w| {
         for (i, b) in all.iter().enumerate() {
             w.bool(i, *b)?;
         }
         Ok(())
-    })
+    }) {
+        Err(ApiError::NoLayoutYet) => Ok(()),
+        r => r,
+    }
 }
 
 struct Thresholds {
@@ -537,6 +640,7 @@ fn verdict(
     secs: u64,
     alarm: &pnio::alarm::AlarmStats,
     alarm_rx_no_channel: u64,
+    diff: &[ModuleDiff],
 ) -> bool {
     use pnio::rt::Histogram;
     let s = stats.snapshot();
@@ -578,6 +682,13 @@ fn verdict(
         alarm.rx_err_rta,
         alarm_rx_no_channel,
     );
+    // The last non-empty module difference seen over the run.
+    if diff.is_empty() {
+        eprintln!("no module difference");
+    }
+    for m in diff {
+        eprintln!("module difference: {}", describe_diff(m));
+    }
     let mut fails = Vec::new();
     if s.missed_ticks != 0 {
         fails.push(format!("missed_ticks={}", s.missed_ticks));
@@ -672,7 +783,16 @@ fn parse_cpu_list(s: &str) -> Result<Vec<usize>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_cpu_list;
+    use super::{parse_cpu_list, sample_config};
+
+    #[test]
+    fn without_slot_leaves_the_slot_out_of_both_sample_configs() {
+        for shared in [false, true] {
+            let model = sample_config("x", &[], &[2], shared).model(pnio::eth::MacAddr([0; 6]));
+            assert!(model.slots.iter().all(|s| s.slot != 2));
+            assert!(model.slots.iter().any(|s| s.slot == 1));
+        }
+    }
 
     #[test]
     fn parses_ranges_and_lists() {
