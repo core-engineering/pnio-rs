@@ -150,11 +150,13 @@ pub fn render(cfg: &DeviceConfig, meta: &GsdmlMeta) -> String {
     let max_in = cfg.input_cr_len();
     let max_out = cfg.output_cr_len();
     let max_data = max_in as u32 + max_out as u32;
-    let send_clock = if cfg.min_device_interval() < 32 {
-        format!("{} 32", cfg.min_device_interval())
-    } else {
-        "32".to_string()
-    };
+    // Every send clock from the declared minimum up to 1 ms.
+    let send_clock = [8u16, 16, 32]
+        .iter()
+        .filter(|c| **c >= cfg.min_device_interval())
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
     let identity = module_identity_xml(cfg);
     let _ = write!(
         x,
@@ -626,6 +628,18 @@ mod tests {
         let xml = render(&cfg, &meta());
         assert!(xml.contains("MinDeviceInterval=\"16\""));
         assert!(xml.contains("SendClock=\"16 32\""));
+    }
+
+    #[test]
+    fn interval_8_declares_the_three_send_clocks() {
+        let cfg = DeviceConfig::builder("a")
+            .min_device_interval(8)
+            .input(Slot(1), &[Int])
+            .build()
+            .unwrap();
+        let xml = render(&cfg, &meta());
+        assert!(xml.contains("MinDeviceInterval=\"8\""));
+        assert!(xml.contains("SendClock=\"8 16 32\""));
     }
 
     #[test]

@@ -53,6 +53,17 @@ pub struct RtOptions {
     /// Lock process memory and pre-fault the RT stack (`mlockall`); needs
     /// `CAP_IPC_LOCK` or a sufficient `RLIMIT_MEMLOCK`, otherwise a `SchedWarning`.
     pub lock_memory: bool,
+    /// Busy-wait lead: the RT thread wakes up this long before each cycle deadline and
+    /// spins on the clock until the deadline, which takes the timer's wake-up latency
+    /// off the wire. `None` (the default behaviour) sleeps until the deadline.
+    ///
+    /// The thread then occupies its CPU for `busy_wait` out of every cycle, so give it
+    /// an isolated core (`cpu_pin`). Frames received during the wait are handled right
+    /// after the cycle's own frame is sent. Useful below 1 ms: at 250 us, 80 us brought
+    /// the median lateness from 42 us to 0 on the reference bench
+    /// (`docs/bench-pnet-device.md` §6m). A lead that is not shorter than the cycle
+    /// period is ignored with a `SchedWarning`.
+    pub busy_wait: Option<Duration>,
 }
 
 /// Static device identity + configuration handed to [`Device::new`]: the DCP identity
@@ -1237,6 +1248,7 @@ impl<E: EthTransport, R: RpcTransport> Device<E, R> {
             cpu_pin: rt.cpu_pin,
             rt_priority: rt.rt_priority,
             lock_memory: rt.lock_memory,
+            busy_wait: rt.busy_wait,
         };
         match (self.runner_factory)(cfg) {
             Ok(handle) => self.runner = Some(handle),
@@ -1792,6 +1804,7 @@ mod tests {
             cpu_pin: None,
             rt_priority: None,
             lock_memory: false,
+            busy_wait: None,
         });
         let mut dev = Device::new(s, eth, rpc);
         dev.with_runner_factory(|cfg| RtRunner::spawn_with_transport(cfg, MockTransport::new()));
@@ -1837,6 +1850,7 @@ mod tests {
             cpu_pin: None,
             rt_priority: None,
             lock_memory: false,
+            busy_wait: None,
         });
         let mut dev = Device::new(s, eth, rpc);
         // Shrink the cyclic period and the output watchdog so the runner's watchdog
@@ -1915,6 +1929,7 @@ mod tests {
             cpu_pin: None,
             rt_priority: None,
             lock_memory: false,
+            busy_wait: None,
         });
         let mut dev = Device::new(s, eth, rpc);
         dev.with_runner_factory(|cfg| RtRunner::spawn_with_transport(cfg, FailingTransport));

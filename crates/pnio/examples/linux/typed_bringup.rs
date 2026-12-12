@@ -76,6 +76,15 @@ struct Args {
     /// makes the device reject the Connect
     #[arg(long = "module-ident", value_parser = parse_module_ident)]
     module_ident: Vec<(u16, u32)>,
+    /// Period of the application loop, us. Lower it along with the update time: a
+    /// loop slower than the cycle refreshes the inputs only every few frames
+    #[arg(long = "app-period-us", default_value_t = 1000)]
+    app_period_us: u64,
+    /// Busy-wait lead of the RT thread, us: wake up this long before each cycle
+    /// deadline and spin on the clock (0 = sleep until the deadline). Meant for
+    /// update times below 1 ms, with --cpu on an isolated core
+    #[arg(long = "busy-wait-us", default_value_t = 0)]
+    busy_wait_us: u64,
     /// Use the shared-module layout instead of the sample one: one module type
     /// (ident 0x200, 2 REAL in, 8 BOOL out) in slots 1 and 2, 16 BOOL in in slot 3,
     /// device ID 0x0002
@@ -264,6 +273,7 @@ pub fn main() {
                 cpu_pin: a.cpu,
                 rt_priority: a.rt_priority,
                 lock_memory: a.lock_memory,
+                busy_wait: (a.busy_wait_us > 0).then(|| Duration::from_micros(a.busy_wait_us)),
             }),
             app_cpus: app_cpus.clone(),
             im_store: a.im_store.clone(),
@@ -389,9 +399,9 @@ pub fn main() {
             log::info!("--duration reached, stopping");
             stop.store(true, Ordering::Relaxed);
         }
-        // 1 ms: at a 1 ms update time a slower application loop would make
+        // 1 ms by default: at a 1 ms update time a slower application loop would make
         // `input_snapshot_reused` meaningless.
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_micros(a.app_period_us));
     }
 
     // Clear every diagnosis we raised before tearing the AR down (SIGINT/SIGTERM or

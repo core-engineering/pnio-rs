@@ -105,6 +105,7 @@ pub fn main() {
                 cpu_pin: a.cpu,
                 rt_priority: a.rt_priority,
                 lock_memory: a.lock_memory,
+                busy_wait: None,
             }),
             app_cpus,
             im_store: None,

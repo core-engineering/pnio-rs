@@ -1234,6 +1234,59 @@ Findings:
   (`testdata/cm/connect_req_rh.hex`), accepted as on the day.
 - Not run: the R/H pair itself, I&M1-3 writes.
 
+## 6m. HIL — 250 µs send clock (2026-12-12)
+
+Same bench, S7-1515 (FW V2.9.9), TIA V21, device on **X1** (the only port of this CPU that
+offers 250 µs). GSD of §6j with `MinDeviceInterval="8"` and `SendClock="8 16 32"`; in TIA the
+send clock of X1 and the device's update time both set to 0.250 ms by hand, watchdog left at
+3 cycles (750 µs). Edge tuned as in §6h (CPUs 2-3 isolated, RT thread on CPU 3, priority 80,
+memory locked). The application loop of the example stayed at 1 ms.
+
+The question was where the limit is, not a product need: nothing in the stack ever locked the
+send clock, only the GSD did.
+
+Runs 1 to 8 used throwaway builds (the loop of 0.2.1, then the same with the wait as an
+environment switch); run 9 is the option as merged, `RtOptions::busy_wait`
+(`typed_bringup --busy-wait-us`). All times in µs.
+
+| # | Run | Ticks | Missed / watchdog | Lateness p50 / p99 / p99.99 / max | Work max | `rx_interval` p99.99 / max |
+|---|---|---|---|---|---|---|
+| 1 | Loop of 0.2.1, 1 h, idle | 14 390 165 | 0 / 0 | 42 / 70 / 74 / 116.6 | 92.0 | 274 / 316.9 |
+| 2 | Wait 40, 2 min | 469 444 | 0 / 0 | 5 / 35 / 37 / 77.6 | 63.7 | 279 / 298.8 |
+| 3 | Wait 80, 2 min | 469 467 | 0 / 0 | 0 / 13 / 16 / 36.7 | 52.8 | 309 / 329.5 |
+| 4 | Wait 120, 2 min | 469 431 | 0 / 0 | 0 / 13 / 16 / 45.5 | 70.0 | 344 / 358.8 |
+| 5 | Wait 80, socket served during the wait, 2 min | 469 547 | 0 / 0 | 0 / 15 / 21 / 30.7 | 70.4 | 300 / 306.6 |
+| 6 | Wait 80, CPU and memory load on CPUs 0-1 (`stress-ng`, 120 s) | 590 145 | 0 / 0 | 0 / 14 / 25 / 35.6 | 84.4 | 304 / 330.3 |
+| 6b | No wait, same load | 589 498 | 0 / 0 | 45 / 75 / 79 / 128.6 | 96.3 | 287 / 313.6 |
+| 7 | Wait 80, 1000 DCP Identify per second sent from the edge itself (120 s) | 589 428 | 0 / 0 | 0 / 15 / 43 / 141.5 | 123.0 | 330 / 365.5 |
+| 7b | No wait, same storm | 589 403 | 0 / 0 | 45 / 77 / 106 / 159.4 | 135.1 | 327 / 356.6 |
+| 8 | Wait 80, 1 h, idle | 14 392 681 | 0 / 0 | 0 / 13 / 16 / 67.8 | 108.6 | 305 / 334.6 |
+| 9 | `--busy-wait-us 80` as merged | _to run_ | | | | |
+
+On the wire (60 s capture on the edge, run 1's binary, software timestamps): the cycle counter
+steps by 8 on every frame both ways, no frame missing; interval between frames p50 250,
+p99.99 272 (CPU) and 279 (device), max 298 and 308.
+
+Findings:
+
+- **The loop of 0.2.1 holds 250 µs as it is**: one hour, no missed tick, no watchdog expiry.
+  Its lateness is a constant wake-up cost (median 42 µs, a sixth of the period) while the
+  cycle's own work takes 7 µs.
+- **Waking early and spinning on the clock removes that cost.** 80 µs of lead is enough on
+  this Atom: median 0, p99.99 from 74 to 16 µs, max from 117 to 68 µs over an hour. 40 µs is
+  too short (the wake-up often lands after the deadline), 120 µs brings nothing more. Cost: the
+  RT core is busy a third of the time, and frames received during the wait are taken up to
+  80 µs later (`rx_interval` p99.99 +30 µs).
+- **Serving the socket during the wait brings nothing** (run 5): dropped.
+- **CPU and memory load on the housekeeping cores does not reach the RT core** (runs 6, 6b).
+- **What is left is in the cycle, not in the wake-up**: the worst lateness over an hour
+  (68 µs) and under the DCP storm (141 µs) come with a cycle work of 109 and 123 µs. Likely
+  the send path; not investigated. The storm was sent by the edge on the same interface, which
+  loads that path more than a storm from the network would.
+- Not tried: `idle=poll`, `PACKET_MMAP`, `SO_BUSY_POLL`, launch-time transmission by the NIC.
+- Not looked at: the CPU's diagnostic buffer, and the same runs with the application loop
+  brought down to the cycle.
+
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis
 (L2-pair isolation) are all done**. `examples/rt_bringup` holds a 1 ms PROFINET update time

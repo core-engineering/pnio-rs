@@ -121,7 +121,7 @@ for reading the actual device view.
    exactly one legal module per slot — **modules land in their declared slots**, no ordering
    choice to get wrong.
 6. Set the interface's update (send-clock × reduction ratio) time to match
-   `min_device_interval` — 1 ms for `32`, 500 µs for `16` (see
+   `min_device_interval` — 1 ms for `32`, 500 µs for `16`, 250 µs for `8` (see
    [`min_device_interval`](#min_device_interval) below).
 7. Compile and download.
 
@@ -197,9 +197,11 @@ PI before leaving the lab.
 ## `min_device_interval`
 
 `DeviceConfigBuilder::min_device_interval` is the AR's cyclic update time, in units of
-31.25 µs: `16` = 500 µs, `32` = 1 ms (the default). No other value is accepted — `8` would need a
-busy-poll device this crate doesn't implement, and `64`/`128` are not send clocks it tests or
-declares. This value only affects the **GSDML** (`MinDeviceInterval` and `TimingProperties`'
+31.25 µs: `8` = 250 µs, `16` = 500 µs, `32` = 1 ms (the default). No other value is accepted —
+250 µs is the shortest send clock of PROFINET RT, and `64`/`128` are not send clocks this crate
+tests or declares. The GSDML lists every send clock from that minimum up to 1 ms. Below 1 ms,
+`RtOptions::busy_wait` keeps the timer's wake-up latency off the wire
+(`docs/bench-pnet-device.md` §6m). This value only affects the **GSDML** (`MinDeviceInterval` and `TimingProperties`'
 `SendClock`); the actual update time is whatever TIA's interface properties are set to (it must
 be one the GSDML declares as supported — set it explicitly during import, see
 [Importing in TIA](#importing-in-tia)). `gen_gsdml --interval 16` renders the 500 µs variant.

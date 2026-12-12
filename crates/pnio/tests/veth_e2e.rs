@@ -288,6 +288,7 @@ fn start(cfg: DeviceConfig, on_signal: Option<Arc<dyn Fn() + Send + Sync>>) -> I
                 cpu_pin: None,
                 rt_priority: None,
                 lock_memory: false,
+                busy_wait: None,
             }),
             app_cpus: None,
             im_store: None,

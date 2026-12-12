@@ -319,7 +319,9 @@ facade (`docs/gsdml.md`, `docs/bench-pnet-device.md` §6g):
 - ✅ **RESOLVED (HIL 2026-08-29, X1)** — **500 µs bonus run**: X2 is RT-only with a fixed 1 ms send
   clock, so the device was moved to the CPU's X1 port (same IP); 5 minutes at 500 µs, `PASS`,
   0 missed ticks over 596 899 cycles, p99.99 lateness 27 µs (`docs/bench-pnet-device.md` §6g).
-  250 µs would need the busy-poll / `PACKET_MMAP` items above and a sub-ms application loop.
+  250 µs was run on 2026-12-12 (`docs/bench-pnet-device.md` §6m): the same loop holds it, and
+  `RtOptions::busy_wait` takes the wake-up latency off the wire. Left open there: the send path
+  (worst cycle work 109 µs over an hour), `PACKET_MMAP`, launch-time transmission.
 - **Diagnostic buffer not recorded for the §6g STOP→RUN run**: §6e/§6f's STOP→RUN tests confirmed
   and recorded a clean TIA diagnostic buffer; the Plan 6 HIL run (`plan6-stoprun2`,
   `docs/bench-pnet-device.md` §6g) confirmed the AR/freshness behavior but the diagnostic buffer

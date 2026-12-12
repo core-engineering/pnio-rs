@@ -152,6 +152,7 @@ fn typed_round_trip_with_the_sample_config() {
         cpu_pin: None,
         rt_priority: None,
         lock_memory: false,
+        busy_wait: None,
     });
     let dev = IoDevice::start_with(
         cfg.clone(),

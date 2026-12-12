@@ -19,7 +19,7 @@ struct Args {
     vendor_id: u16,
     #[arg(long, default_value_t = 0x0001)]
     device_id: u16,
-    /// MinDeviceInterval in 31.25 us units: 32 = 1 ms, 16 = 500 us
+    /// MinDeviceInterval in 31.25 us units: 32 = 1 ms, 16 = 500 us, 8 = 250 us
     #[arg(long, default_value_t = 32)]
     interval: u16,
 }

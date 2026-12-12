@@ -76,7 +76,6 @@ What the bench confirmed and what still comes from the Wireshark dissector only 
 
 ## Then — planned
 
-- **250 µs send clock**: `PACKET_MMAP` and busy-polling on the RT core.
 - **Second physical port**: the PDEV code handles one port today.
 
 ## Later — planned, larger work

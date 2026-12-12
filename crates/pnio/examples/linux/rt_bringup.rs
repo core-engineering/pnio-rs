@@ -163,6 +163,7 @@ pub fn main() {
             cpu_pin: a.cpu,
             rt_priority: a.rt_priority,
             lock_memory: a.lock_memory,
+            busy_wait: None,
         }),
         im0: Im0::default(),
         im_store: None,

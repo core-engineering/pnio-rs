@@ -100,9 +100,9 @@ pub enum ConfigError {
     /// `normalize_station_name`'s doc for the exact grammar.
     #[error("station name {0:?} is not a valid PROFINET name of station")]
     BadStationName(String),
-    /// [`DeviceConfigBuilder::min_device_interval`] was given a value other than 16
-    /// or 32.
-    #[error("min device interval {0} is not one of 16, 32")]
+    /// [`DeviceConfigBuilder::min_device_interval`] was given a value other than 8,
+    /// 16 or 32.
+    #[error("min device interval {0} is not one of 8, 16, 32")]
     BadInterval(u16),
     /// [`DeviceConfigBuilder::identity`] was given a zero `vendor_id`.
     #[error("vendor id must be non-zero")]
@@ -464,10 +464,11 @@ impl DeviceConfigBuilder {
         self.device_id = device_id;
         self
     }
-    /// The AR's cyclic update time, in units of 31.25 µs: `16` = 500 µs, `32` = 1 ms
-    /// (the default). No other value is accepted — `8` would need a busy-poll device
-    /// we don't implement, and `64`/`128` are not send clocks this crate tests or
-    /// declares in the GSDML.
+    /// The shortest cyclic update time the GSDML declares, in units of 31.25 µs:
+    /// `8` = 250 µs, `16` = 500 µs, `32` = 1 ms (the default). No other value is
+    /// accepted — 250 µs is the shortest send clock of PROFINET RT, and `64`/`128` are
+    /// not send clocks this crate tests or declares in the GSDML. Below 1 ms, see
+    /// [`RtOptions::busy_wait`](crate::device::RtOptions::busy_wait).
     pub fn min_device_interval(mut self, v: u16) -> Self {
         self.min_device_interval = v;
         self
@@ -531,7 +532,7 @@ impl DeviceConfigBuilder {
     pub fn build(self) -> Result<DeviceConfig, ConfigError> {
         let station_name = normalize_station_name(&self.station_name)
             .ok_or_else(|| ConfigError::BadStationName(self.station_name.clone()))?;
-        if !matches!(self.min_device_interval, 16 | 32) {
+        if !matches!(self.min_device_interval, 8 | 16 | 32) {
             return Err(ConfigError::BadInterval(self.min_device_interval));
         }
         if self.vendor_id == 0 {
@@ -927,6 +928,19 @@ mod tests {
                 .input(Slot(1), &[Bool])),
             ConfigError::BadInterval(24)
         );
+        assert_eq!(
+            e(DeviceConfig::builder("a")
+                .min_device_interval(4)
+                .input(Slot(1), &[Bool])),
+            ConfigError::BadInterval(4)
+        );
+        for ok in [8, 16, 32] {
+            assert!(DeviceConfig::builder("a")
+                .min_device_interval(ok)
+                .input(Slot(1), &[Bool])
+                .build()
+                .is_ok());
+        }
         assert_eq!(
             e(DeviceConfig::builder("a")
                 .min_device_interval(64)

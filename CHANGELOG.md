@@ -6,8 +6,20 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `RtOptions` and `RtConfig` have a new field, `busy_wait`. Code that builds
+  them field by field must add `busy_wait: None` to keep the behaviour it had.
+
 ### Added
 
+- 250 µs: `DeviceConfigBuilder::min_device_interval(8)` is accepted, and the GSDML then
+  declares the send clocks 8, 16 and 32. Run for an hour on an S7-1515, no missed tick
+  (`docs/bench-pnet-device.md` §6m).
+- `RtOptions::busy_wait`: the RT thread wakes up that long before each cycle deadline and
+  spins on the clock until the deadline. At 250 µs with an 80 µs lead, the median tick
+  lateness went from 42 µs to 0 and its p99.99 from 74 to 16 µs. Off by default.
+- `typed_bringup`: `--busy-wait-us` and `--app-period-us`; `gen_gsdml --interval 8`.
 - `IoDevice::alarm_totals()`: the alarm counters summed over every AR since the device
   started (`alarm_stats()` restarts at each reconnect). The `typed_bringup` exit summary
   prints these.

@@ -67,6 +67,11 @@ pub struct RtConfig {
     pub rt_priority: Option<u8>,
     /// Lock the process memory (`mlockall`) and pre-fault the RT stack before the loop.
     pub lock_memory: bool,
+    /// Busy-wait lead: wake up this long before each cycle deadline and spin on the
+    /// clock until the deadline itself. `None` sleeps until the deadline (the default).
+    /// A lead that is not shorter than the cycle period is ignored with a
+    /// [`RtEvent::SchedWarning`]. See [`RtOptions::busy_wait`](crate::device::RtOptions::busy_wait).
+    pub busy_wait: Option<Duration>,
 }
 
 /// Out-of-band conditions reported by the RT thread, drained by the acyclic side.
@@ -314,6 +319,15 @@ impl TickGrid {
         }
     }
 
+    /// The deadline of the last of `expirations` further timer expirations: what a
+    /// read reporting that many is about to be measured against by [`TickGrid::on_read`].
+    fn deadline_after(&self, expirations: u64) -> Option<Instant> {
+        let n = self.expirations.saturating_add(expirations);
+        self.armed_at.checked_add(Duration::from_nanos(
+            (self.period.as_nanos() as u64).saturating_mul(n),
+        ))
+    }
+
     /// Total ticks since the grid was anchored, used for `Validity.cycle`.
     fn ticks(&self) -> u64 {
         self.ticks
@@ -334,6 +348,7 @@ fn run_loop<T: EthTransport>(cfg: RtConfig, transport: T, timer: OwnedFd, shared
         cpu_pin,
         rt_priority,
         lock_memory,
+        busy_wait,
         ..
     } = cfg;
 
@@ -395,8 +410,26 @@ fn run_loop<T: EthTransport>(cfg: RtConfig, transport: T, timer: OwnedFd, shared
     // happened on the wire (see `TickGrid` and `new_timerfd`/`arm_timerfd`).
     // The clock is read just before the arming call: the grid's deadlines are then at
     // most that call's own duration early, which can only overstate lateness.
+    // With a busy-wait lead the timer fires that long before each grid deadline and
+    // the tick branch below spins on the clock for the rest: the wake-up latency of
+    // the timer (tens of microseconds) then falls inside the lead instead of landing
+    // on the wire. The grid itself does not move.
+    let busy_wait = match busy_wait {
+        Some(lead) if lead.is_zero() => None,
+        Some(lead) if lead >= period => {
+            shared.push_event(RtEvent::SchedWarning(format!(
+                "busy wait {lead:?} is not shorter than the cycle period {period:?}: ignored"
+            )));
+            None
+        }
+        other => other,
+    };
     let armed_at = Instant::now();
-    if let Err(e) = arm_timerfd(timer.as_raw_fd(), period) {
+    if let Err(e) = arm_timerfd(
+        timer.as_raw_fd(),
+        period,
+        busy_wait.unwrap_or(Duration::ZERO),
+    ) {
         shared.push_event(RtEvent::SocketError(format!("timerfd arm: {e}")));
         return;
     }
@@ -427,6 +460,16 @@ fn run_loop<T: EthTransport>(cfg: RtConfig, transport: T, timer: OwnedFd, shared
                 Ok(expirations) => {
                     ticked = true;
                     progressed = true;
+                    if busy_wait.is_some() {
+                        // Frames arriving meanwhile wait in the socket queue for at
+                        // most the lead; serving them here was measured and brought
+                        // nothing (docs/bench-pnet-device.md §6m).
+                        if let Some(deadline) = grid.deadline_after(expirations) {
+                            while Instant::now() < deadline {
+                                std::hint::spin_loop();
+                            }
+                        }
+                    }
                     let now = Instant::now();
                     // `TickGrid` counts the first read as one tick, so the engine
                     // must not see its raw `expirations` either: any extra count
@@ -661,8 +704,10 @@ fn new_timerfd() -> Result<OwnedFd, RtError> {
     Ok(unsafe { OwnedFd::from_raw_fd(raw) })
 }
 
-/// Arms `fd` to fire every `period`, starting one `period` from now.
-fn arm_timerfd(fd: RawFd, period: Duration) -> Result<(), RtError> {
+/// Arms `fd` to fire every `period`, the first time `period - lead` from now: each
+/// expiration then comes `lead` before a deadline of the grid anchored on the arming
+/// instant. `lead` must be shorter than `period`.
+fn arm_timerfd(fd: RawFd, period: Duration, lead: Duration) -> Result<(), RtError> {
     if period.is_zero() {
         // An all-zero `it_value` disarms the timer instead of firing: refuse it here
         // rather than block forever in the loop.
@@ -670,7 +715,7 @@ fn arm_timerfd(fd: RawFd, period: Duration) -> Result<(), RtError> {
     }
     let spec = libc::itimerspec {
         it_interval: to_timespec(period),
-        it_value: to_timespec(period),
+        it_value: to_timespec(period.saturating_sub(lead)),
     };
     // Safety: `fd` is a valid timerfd and `spec` a fully-initialized `itimerspec`
     // live for the call; the old-value pointer is allowed to be null.
@@ -781,7 +826,19 @@ mod tests {
             cpu_pin: None,
             rt_priority: None,
             lock_memory: false,
+            busy_wait: None,
         }
+    }
+
+    #[test]
+    fn tick_grid_gives_the_deadline_a_read_will_be_measured_against() {
+        let period = Duration::from_micros(250);
+        let armed = Instant::now();
+        let mut grid = TickGrid::new(period, armed);
+        assert_eq!(grid.deadline_after(1), Some(armed + period));
+        // A wake that spins up to that deadline is then exactly on time.
+        assert_eq!(grid.on_read(armed + period, 1), 0);
+        assert_eq!(grid.deadline_after(3), Some(armed + period * 4));
     }
 
     #[test]
@@ -881,6 +938,47 @@ mod tests {
         assert_eq!(stats.rx_interval.count(), 0); // one frame: no interval yet
         assert_eq!(h.take_event(), Some(RtEvent::WatchdogExpired));
         assert_eq!(h.take_event(), Some(RtEvent::Exited));
+    }
+
+    #[test]
+    fn busy_wait_keeps_the_cycle_and_never_sends_early() {
+        let image = Arc::new(IoImage::new(&layout()));
+        let stats = Arc::new(RtStats::default());
+        let mock = Arc::new(MockTransport::new());
+        let mut c = cfg(image, stats.clone());
+        c.busy_wait = Some(Duration::from_millis(1)); // 5 ms period
+        let started = Instant::now();
+        let h = RtRunner::spawn_with_transport(c, SharedMock(mock.clone())).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        h.stop();
+        h.join(Duration::from_secs(1)).unwrap();
+        let elapsed = started.elapsed();
+        let sent = mock.sent().len() as u32;
+        assert!((8..=20).contains(&sent), "sent {sent}");
+        // The timer fires 1 ms early, the frames must not: n frames need at least n
+        // full periods since the thread was spawned.
+        assert!(
+            elapsed >= Duration::from_millis(5) * sent,
+            "{sent} frames in {elapsed:?}"
+        );
+        assert_eq!(stats.snapshot().missed_ticks, 0);
+        assert_eq!(stats.tick_lateness.count(), stats.snapshot().tx);
+    }
+
+    #[test]
+    fn busy_wait_not_shorter_than_the_period_is_ignored_with_a_warning() {
+        let image = Arc::new(IoImage::new(&layout()));
+        let mock = Arc::new(MockTransport::new());
+        let mut c = cfg(image, Arc::new(RtStats::default()));
+        c.busy_wait = Some(Duration::from_millis(5)); // == period
+        let h = RtRunner::spawn_with_transport(c, SharedMock(mock.clone())).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        h.stop();
+        h.join(Duration::from_secs(1)).unwrap();
+        assert!(
+            matches!(h.take_event(), Some(RtEvent::SchedWarning(w)) if w.contains("busy wait"))
+        );
+        assert!(mock.sent().len() >= 3, "the cycle still runs");
     }
 
     #[test]
