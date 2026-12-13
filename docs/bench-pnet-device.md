@@ -1331,6 +1331,26 @@ REAL×16 in, BOOL×32 in, REAL×16 out, BOOL×32 out). Device: `typed_bringup` o
 - Not run: a data-length difference with matching identities (it needs a second GSD); a
   differing output module; a differing DAP; how Wireshark decodes the block.
 
+## 6o. HIL — simulated F-device against the R/H pair (2026-12-13)
+
+**SIMULATOR - NOT A SAFETY DEVICE.** Branch `feat/fsim-proof`, feature `fsim`, binary
+`fsim_bringup` at `fc03823`. Full account: `docs/fsim-investigation.md`.
+
+- Controller: S7-1518HF R/H pair, firmware V3.1.6, F cycle 20 ms, update time 2 ms. Device:
+  station `pnio-fsim`, module `F-DI 8 simulator`, F-destination address 1, `F_WD_Time` 150 ms.
+- Start: `RUST_LOG=info ./fsim_bringup --interface eno2 --ip 172.16.2.10 --station-name
+  pnio-fsim --f-dest-add 1 [--inject crc@120]`. The binary needs the same capabilities as
+  the other bench binaries.
+- TIA imported the GSDML and computed the same `F_Par_CRC` (48021); the F exchange started
+  at the first attempt.
+- Runs: 656 s nominal (32 826 acknowledgments, no error); corrupted CRC2; 0.4 s of silence;
+  5 s of device fault; wrong F-destination address. The CPU passivated and logged the
+  matching cause each time, and reintegrated after the operator acknowledgment (not with
+  the wrong address, as expected).
+- A restart of the device without a download costs one CRC error on the device side (the
+  host carries on with its monitoring number) and an operator acknowledgment.
+- Logs and captures: `~/bench/captures/fsim-20261213/` on the edge.
+
 ## 7. Next steps
 Plan 3 (`cm`/AR), Plan 4 (`rt`, cyclic exchange), Plan 7 (1 ms determinism) and **Plan 7bis
 (L2-pair isolation) are all done**. `examples/rt_bringup` holds a 1 ms PROFINET update time

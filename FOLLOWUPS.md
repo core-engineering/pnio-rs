@@ -561,8 +561,8 @@ Left out on purpose, still open:
 ## From the simulated F-device proof
 
 Feature `fsim`, SIMULATOR - NOT A SAFETY DEVICE. Design:
-`docs/design/2026-12-13-pnio-fsim-proof-design.md`. Unit-tested against a test host; the bench
-with a real F-CPU is still to come.
+`docs/design/2026-12-13-pnio-fsim-proof-design.md`. Proven on the bench against an S7-1518HF R/H pair on
+2026-12-13 (`docs/fsim-investigation.md`): nominal exchange and four provoked faults.
 
 Left out on purpose, still open:
 
@@ -580,6 +580,15 @@ Left out on purpose, still open:
 - **`F_WD_Time_2` and R/H switchover**: not handled.
 - **Driving the simulator from test scenarios**: faults come only from the command line of
   `fsim_bringup`, with times from the run start.
+
+Not exercised on the bench:
+
+- **`F_WD_Time` other than 150 ms, `F_SIL` other than SIL3, a wrong `F_Source_Add`, a wrong
+  `F_Par_CRC`, the wrap of the monitoring number** (about four days at a 20 ms F cycle), and a
+  second type of F-host.
+- **A device restart costs one CRC error and an operator acknowledgment**: the host carries on
+  with its monitoring number. Expected by the standard; a test harness that restarts the
+  simulator has to acknowledge on the host side.
 
 Found in review:
 
