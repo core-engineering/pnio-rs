@@ -6,6 +6,18 @@
 //! [`Schedule`]. A poll without valid host data is no message for the
 //! driver: its watchdog keeps running, nothing restarts. [`FPort`] is the
 //! I/O seam: [`DevicePort`] on a running [`IoDevice`], a fake one in tests.
+//!
+//! The run is judged from the device side, this module having inputs only:
+//! the run starts at the first poll where the driver is Running and the
+//! device status has `FV_activated` clear, whatever the host's `activate_FV`.
+//! The fault times count from that poll. The fail-safe time is the time
+//! after the run start during which the device status has `FV_activated` or
+//! `Device_Fault` set, plus the duration of a Silent fault.
+//!
+//! [`Event`]s leave a trace of a failed run: every change of the device
+//! status octet and of the host control octet (the toggle bits aside), and
+//! the CRC2 faults the driver finds in host PDUs (the first one per driver,
+//! then at most one per second).
 
 use std::time::Duration;
 
@@ -13,11 +25,12 @@ use std::time::Duration;
 use crate::api::IoDevice;
 #[cfg(target_os = "linux")]
 use crate::config::Slot;
+use crate::data::Value;
 #[cfg(target_os = "linux")]
 use crate::rt::image::Freshness;
 
 use super::desc::{F_INPUT_LEN, F_OUTPUT_LEN};
-use super::driver::{Counters, Driver, State, TRAILER_LEN};
+use super::driver::{control, status, Counters, Driver, State, TRAILER_LEN};
 use super::fault::{Fault, FaultKind, Schedule};
 #[cfg(target_os = "linux")]
 use super::params::F_RECORD_INDEX;
@@ -29,6 +42,24 @@ const IN_LEN: usize = F_INPUT_LEN as usize - TRAILER_LEN;
 const OUT_LEN: usize = F_OUTPUT_LEN as usize - TRAILER_LEN;
 /// Default length of a `device-fault`.
 const DEFAULT_DEVICE_FAULT: Duration = Duration::from_secs(5);
+/// Shortest time between two [`Event::CrcMismatch`] of one driver.
+const CRC_MISMATCH_INTERVAL: Duration = Duration::from_secs(1);
+/// Device PDU octets of the slot.
+const PDU_LEN: usize = IN_LEN + TRAILER_LEN;
+
+/// The typed input values of the F slot for the device PDU `pdu`: the 8
+/// channels as `Bool`s, then the 4 trailer octets (status octet, CRC2) as
+/// one `Dint` in wire order. [`DevicePort`] publishes them in this order.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn input_values(pdu: &[u8; PDU_LEN]) -> [Value; 9] {
+    let &[channels, st, c0, c1, c2] = pdu;
+    let mut v = [Value::Bool(false); 9];
+    for (i, b) in v.iter_mut().take(8).enumerate() {
+        *b = Value::Bool(channels >> i & 1 != 0);
+    }
+    v[8] = Value::Dint(i32::from_be_bytes([st, c0, c1, c2]));
+    v
+}
 
 /// Where the simulator reads the controller's data and writes its own.
 pub trait FPort {
@@ -53,6 +84,20 @@ pub enum Event {
     FaultStart(FaultKind),
     /// A scheduled fault ended.
     FaultEnd(FaultKind),
+    /// The device status octet changed, `Toggle_d` aside: the new octet.
+    Status(u8),
+    /// The host control octet changed, `Toggle_h` aside: the new octet.
+    Control(u8),
+    /// The driver found a wrong CRC2 in a host PDU: the first time for a
+    /// driver, then at most once per second.
+    CrcMismatch {
+        /// The host octets received.
+        host: Vec<u8>,
+        /// The CRC2 the device expected.
+        expected: u32,
+        /// The monitoring number the device used.
+        mnr: u32,
+    },
 }
 
 /// Progress of one scheduled fault.
@@ -61,7 +106,8 @@ enum Phase {
     Pending,
     /// Active; `until` is the end time of a timed fault (`None`: no timed
     /// end). `corrupting` (CorruptCrc): the acknowledgments sent are
-    /// corrupted; before that the fault is only armed.
+    /// corrupted, until a new host message or `until`; before that the
+    /// fault is only armed, with no end time.
     Active {
         until: Option<Duration>,
         corrupting: bool,
@@ -87,7 +133,12 @@ pub struct FSim<P: FPort> {
     sent: Vec<u8>,
     state: State,
     status: u8,
-    process_outputs: bool,
+    /// Last host control octet seen.
+    control: Option<u8>,
+    /// The last poll counts as fail-safe time (status bits or Silent fault).
+    in_fail_safe: bool,
+    /// Time of the last [`Event::CrcMismatch`] of the driver in use.
+    crc_reported: Option<Duration>,
     run_start: Option<Duration>,
     last_poll: Option<Duration>,
     fail_safe: Duration,
@@ -109,11 +160,13 @@ impl<P: FPort> FSim<P> {
             past: Counters::default(),
             record_seq: None,
             record: Vec::new(),
-            pdu: vec![0; IN_LEN + TRAILER_LEN],
-            sent: vec![0; IN_LEN + TRAILER_LEN],
+            pdu: vec![0; PDU_LEN],
+            sent: vec![0; PDU_LEN],
             state: State::Silent,
             status: 0,
-            process_outputs: false,
+            control: None,
+            in_fail_safe: false,
+            crc_reported: None,
             run_start: None,
             last_poll: None,
             fail_safe: Duration::ZERO,
@@ -124,7 +177,7 @@ impl<P: FPort> FSim<P> {
     pub fn poll(&mut self, now: Duration, channels: u8) -> Vec<Event> {
         let mut events = Vec::new();
         if let Some(last) = self.last_poll {
-            if self.run_start.is_some() && !self.process_outputs {
+            if self.run_start.is_some() && self.in_fail_safe {
                 self.fail_safe += now.saturating_sub(last);
             }
         }
@@ -133,13 +186,20 @@ impl<P: FPort> FSim<P> {
         let host = self.port.host();
         self.update_parameters(&mut events);
         self.update_timed_faults(now, &mut events);
+        self.update_control(host.as_deref(), &mut events);
 
-        if !self.active(FaultKind::Silent) {
+        let silent = self.active(FaultKind::Silent);
+        if !silent {
             self.step(host.as_deref(), now, channels, &mut events);
         }
         self.port.send(&self.sent);
 
-        if self.run_start.is_none() && self.process_outputs {
+        self.in_fail_safe =
+            silent || self.status & (status::FV_ACTIVATED | status::DEVICE_FAULT) != 0;
+        if self.run_start.is_none()
+            && self.state == State::Running
+            && self.status & status::FV_ACTIVATED == 0
+        {
             self.run_start = Some(now);
         }
         events
@@ -170,15 +230,44 @@ impl<P: FPort> FSim<P> {
         }
     }
 
-    /// Time spent with fail-safe values since the run start.
+    /// Time after the run start during which the device status had
+    /// `FV_activated` or `Device_Fault` set, plus the time of the Silent
+    /// faults.
     pub fn fail_safe_time(&self) -> Duration {
         self.fail_safe
     }
 
-    /// Run start: time of the first poll at which the driver delivered
-    /// process values; the fault times count from it.
+    /// Run start: time of the first poll at which the driver was Running and
+    /// the device status had `FV_activated` clear (the host's `activate_FV`
+    /// plays no part); the fault times count from it.
     pub fn run_start(&self) -> Option<Duration> {
         self.run_start
+    }
+
+    /// Watchdog time of the driver in use (1 s without a driver).
+    fn wd_time(&self) -> Duration {
+        self.driver
+            .as_ref()
+            .and_then(Driver::wd_time)
+            .unwrap_or(Duration::from_secs(1))
+    }
+
+    /// Reports a change of the host control octet, `Toggle_h` aside.
+    fn update_control(&mut self, host: Option<&[u8]>, events: &mut Vec<Event>) {
+        let Some(c) = host
+            .filter(|h| h.len() == OUT_LEN + TRAILER_LEN)
+            .map(|h| h[OUT_LEN])
+        else {
+            return;
+        };
+        let changed = match self.control {
+            Some(old) => (old ^ c) & !control::TOGGLE_H != 0,
+            None => true,
+        };
+        if changed {
+            events.push(Event::Control(c));
+        }
+        self.control = Some(c);
     }
 
     /// Builds a new driver when a record with a new `seq` was written.
@@ -206,6 +295,7 @@ impl<P: FPort> FSim<P> {
             self.past.crc_errors += c.crc_errors;
             self.past.wd_timeouts += c.wd_timeouts;
         }
+        self.crc_reported = None;
         events.push(Event::Parameters(params));
     }
 
@@ -214,11 +304,7 @@ impl<P: FPort> FSim<P> {
         let Some(start) = self.run_start else {
             return;
         };
-        let wd_time = self
-            .driver
-            .as_ref()
-            .and_then(Driver::wd_time)
-            .unwrap_or(Duration::from_secs(1));
+        let wd_time = self.wd_time();
         for (fault, phase) in &mut self.faults {
             // A start or end past the range of `Duration` never comes.
             let due = start.checked_add(fault.at).is_some_and(|at| now >= at);
@@ -259,36 +345,44 @@ impl<P: FPort> FSim<P> {
     /// An armed CorruptCrc fault starts corrupting at the first step in which
     /// the driver accepts a new host message, so the corrupted acknowledgment
     /// is one the host has not read yet; it ends at the next new message,
-    /// whose acknowledgment goes out clean.
+    /// whose acknowledgment goes out clean, or twice the watchdog time after
+    /// it began, whichever comes first.
     fn step(&mut self, host: Option<&[u8]>, now: Duration, channels: u8, events: &mut Vec<Event>) {
         let device_fault = self.active(FaultKind::DeviceFault);
-        let (state, status, process_outputs, new_message) = match self.driver.as_mut() {
+        let (state, st, new_message, crc_error) = match self.driver.as_mut() {
             None => {
                 self.pdu.fill(0);
                 (State::Silent, 0, false, false)
             }
             Some(d) => {
-                let acks = d.counters().acks;
+                let before = d.counters();
                 let info = d.step(host, now, &[channels], device_fault, &mut self.pdu);
+                let after = d.counters();
                 (
                     info.state,
                     info.status,
-                    info.process_outputs,
-                    d.counters().acks > acks,
+                    after.acks > before.acks,
+                    after.crc_errors > before.crc_errors,
                 )
             }
         };
         if state != self.state {
             events.push(Event::State(state));
         }
+        if (st ^ self.status) & !status::TOGGLE_D != 0 {
+            events.push(Event::Status(st));
+        }
         self.state = state;
-        self.status = status;
-        self.process_outputs = process_outputs;
+        self.status = st;
+        if crc_error {
+            self.report_crc_mismatch(host, now, events);
+        }
 
         self.sent.copy_from_slice(&self.pdu);
+        let wd_time = self.wd_time();
         let mut corrupt = false;
         for (fault, phase) in &mut self.faults {
-            if let Phase::Active { corrupting, .. } = phase {
+            if let Phase::Active { until, corrupting } = phase {
                 if fault.kind != FaultKind::CorruptCrc {
                     continue;
                 }
@@ -296,6 +390,9 @@ impl<P: FPort> FSim<P> {
                     *phase = Phase::Done;
                     events.push(Event::FaultEnd(FaultKind::CorruptCrc));
                 } else if *corrupting || new_message {
+                    if !*corrupting {
+                        *until = now.checked_add(2 * wd_time);
+                    }
                     *corrupting = true;
                     corrupt = true;
                 }
@@ -305,6 +402,27 @@ impl<P: FPort> FSim<P> {
             if let Some(last) = self.sent.last_mut() {
                 *last ^= 0xFF;
             }
+        }
+    }
+
+    /// Emits [`Event::CrcMismatch`] for the CRC2 fault of this step: the
+    /// first of the driver in use, then at most one per second.
+    fn report_crc_mismatch(&mut self, host: Option<&[u8]>, now: Duration, events: &mut Vec<Event>) {
+        let (Some(host), Some(m)) = (host, self.driver.as_ref().and_then(Driver::last_crc_error))
+        else {
+            return;
+        };
+        let due = match self.crc_reported {
+            Some(t) => now.saturating_sub(t) >= CRC_MISMATCH_INTERVAL,
+            None => true,
+        };
+        if due {
+            self.crc_reported = Some(now);
+            events.push(Event::CrcMismatch {
+                host: host.to_vec(),
+                expected: m.expected,
+                mnr: m.mnr,
+            });
         }
     }
 }
@@ -350,16 +468,16 @@ impl FPort for DevicePort<'_> {
     }
 
     /// Writes the 8 channels and the trailer (one `Dint`, its 4 octets in
-    /// wire order) in one publish.
+    /// wire order) in one publish, as `input_values` lays them out.
     fn send(&mut self, pdu: &[u8]) {
-        let &[channels, s, c0, c1, c2] = pdu else {
+        let Ok(pdu) = <&[u8; PDU_LEN]>::try_from(pdu) else {
             return;
         };
         let result = self.dev.with_inputs(self.slot, |w| {
-            for i in 0..8 {
-                w.bool(i, channels >> i & 1 != 0)?;
+            for (i, v) in input_values(pdu).into_iter().enumerate() {
+                w.set(i, v)?;
             }
-            w.dint(8, i32::from_be_bytes([s, c0, c1, c2]))
+            Ok(())
         });
         let error = result.err().map(|e| e.to_string());
         if error != self.send_error {
@@ -415,6 +533,10 @@ mod tests {
         reply_delay: u64,
         /// Polls left before the next host message is offered.
         wait: Option<u64>,
+        /// The host PDUs offered carry a wrong CRC2.
+        corrupt_host: bool,
+        /// The host reads no acknowledgment: it keeps offering the same PDU.
+        deaf: bool,
     }
 
     impl Bench {
@@ -455,6 +577,8 @@ mod tests {
                 rejected: Vec::new(),
                 reply_delay: 0,
                 wait: None,
+                corrupt_host: false,
+                deaf: false,
             };
             bench.restart_host();
             FakePort(Rc::new(RefCell::new(bench)))
@@ -473,7 +597,13 @@ mod tests {
                 Some(n) => b.wait = Some(n - 1),
                 None => {}
             }
-            b.online.then(|| b.next.clone())
+            b.online.then(|| {
+                let mut pdu = b.next.clone();
+                if b.corrupt_host {
+                    pdu[OUT_LEN + 3] ^= 0xFF;
+                }
+                pdu
+            })
         }
 
         fn record(&mut self) -> Option<(u64, Vec<u8>)> {
@@ -483,7 +613,7 @@ mod tests {
         fn send(&mut self, pdu: &[u8]) {
             let mut b = self.0.borrow_mut();
             b.sent.push(pdu.to_vec());
-            if !b.online || pdu.iter().all(|&o| o == 0) {
+            if b.deaf || !b.online || pdu.iter().all(|&o| o == 0) {
                 return;
             }
             if (pdu[1] & status::TOGGLE_D != 0) != b.host.toggle_h() {
@@ -837,17 +967,174 @@ mod tests {
 
     #[test]
     fn faults_wait_for_the_run_start() {
-        // A host that keeps activate_FV set: the driver never reports process
-        // output values, so the run never starts.
-        let (mut sim, port) = sim(1, &["crc@0"], control::ACTIVATE_FV);
-        let events = run(&mut sim, 0, 2000);
-        assert_eq!(sim.state(), State::Running);
+        // A host that never completes start-up: first no valid host data,
+        // then PDUs with a wrong CRC2 that keep the driver in fail-safe.
+        let (mut sim, port) = sim(1, &["crc@0", "device-fault@0"], 0);
+        port.0.borrow_mut().online = false;
+        let mut events = run(&mut sim, 0, 1000);
+        assert_eq!(sim.state(), State::AwaitFirst);
+        {
+            let mut b = port.0.borrow_mut();
+            b.online = true;
+            b.corrupt_host = true;
+        }
+        events.extend(run(&mut sim, 1000, 3000));
+        assert_eq!(sim.state(), State::Fault);
+        assert_ne!(sim.status() & status::FV_ACTIVATED, 0);
         assert!(!events
             .iter()
             .any(|(_, e)| matches!(e, Event::FaultStart(_) | Event::FaultEnd(_))));
-        let b = port.0.borrow();
-        assert!(b.rejected.is_empty());
-        assert!(b.accepted.len() > 1000);
+        assert_eq!(sim.run_start(), None);
         assert_eq!(sim.fail_safe_time(), Duration::ZERO);
+        assert!(sim.counters().crc_errors > 1000);
+        assert!(port.0.borrow().accepted.len() > 1000);
+    }
+
+    #[test]
+    fn host_holding_activate_fv_does_not_delay_the_run_start() {
+        let (mut plain, _) = sim(1, &[], 0);
+        let (mut held, port) = sim(1, &["device-fault@0.01"], control::ACTIVATE_FV);
+        run(&mut plain, 0, 50);
+        let events = run(&mut held, 0, 50);
+        let start = held.run_start().expect("run started");
+        assert_eq!(Some(start), plain.run_start());
+        let start = start.as_millis() as u64;
+        assert_eq!(
+            times_of(&events, &Event::FaultStart(FaultKind::DeviceFault)),
+            [start + 10]
+        );
+        assert_eq!(held.state(), State::Running);
+        assert!(port.0.borrow().rejected.is_empty());
+    }
+
+    #[test]
+    fn corrupt_crc_ends_twice_wd_time_after_it_began() {
+        // After the first rejection the host never reads another
+        // acknowledgment, so no new host message ends the fault.
+        let (mut sim, port) = sim(1, &["crc@1"], 0);
+        let mut events = Vec::new();
+        let mut t = 0;
+        while port.0.borrow().rejected.is_empty() {
+            assert!(t < 2000, "nothing rejected");
+            events.extend(sim.poll(ms(t), CHANNELS).into_iter().map(|e| (t, e)));
+            t += 1;
+        }
+        let began = t - 1;
+        port.0.borrow_mut().deaf = true;
+        events.extend(run(&mut sim, t, began + 400));
+        assert_eq!(
+            times_of(&events, &Event::FaultEnd(FaultKind::CorruptCrc)),
+            [began + 300]
+        );
+        // From then on the acknowledgment goes out clean: the host accepts it.
+        let accepted = {
+            let mut b = port.0.borrow_mut();
+            b.deaf = false;
+            b.accepted.len()
+        };
+        run(&mut sim, began + 400, began + 500);
+        let b = port.0.borrow();
+        assert_eq!(b.rejected.len(), 1);
+        assert!(b.accepted.len() > accepted);
+    }
+
+    #[test]
+    fn status_and_control_changes_are_reported_without_the_toggles() {
+        let (mut sim, _port) = sim(1, &[], 0);
+        let start = run(&mut sim, 0, 50);
+        let changes: Vec<(u64, Event)> = start
+            .into_iter()
+            .filter(|(_, e)| matches!(e, Event::Status(_) | Event::Control(_)))
+            .collect();
+        let ctrl = control::LOOPCHECK | control::TOGGLE_H;
+        let fv = status::FV_ACTIVATED | status::TOGGLE_D;
+        assert_eq!(
+            changes,
+            [
+                (0, Event::Control(ctrl | control::R_CONS_NR)),
+                (0, Event::Status(fv | status::CONS_NR_R)),
+                (1, Event::Control(control::LOOPCHECK)),
+                (1, Event::Status(status::FV_ACTIVATED)),
+                (3, Event::Status(0)),
+            ]
+        );
+        // 1000 more exchanges, every toggle flipping: nothing to report.
+        assert_eq!(run(&mut sim, 50, 1050), []);
+    }
+
+    #[test]
+    fn host_crc_mismatch_is_reported_first_then_once_per_second() {
+        let (mut sim, port) = sim(1, &[], 0);
+        run(&mut sim, 0, 50);
+        port.0.borrow_mut().corrupt_host = true;
+        let mut events = run(&mut sim, 50, 2100);
+        // A new record restarts the driver: its first mismatch is reported.
+        {
+            let mut b = port.0.borrow_mut();
+            b.record = Some((2, record()));
+            b.restart_host();
+        }
+        events.extend(run(&mut sim, 2100, 2200));
+        let reports: Vec<(u64, Vec<u8>, u32, u32)> = events
+            .into_iter()
+            .filter_map(|(t, e)| match e {
+                Event::CrcMismatch {
+                    host,
+                    expected,
+                    mnr,
+                } => Some((t, host, expected, mnr)),
+                _ => None,
+            })
+            .collect();
+        let times: Vec<u64> = reports.iter().map(|r| r.0).collect();
+        assert_eq!(times, [50, 1050, 2050, 2100]);
+        for (_, host, expected, mnr) in &reports {
+            let received = u32::from_be_bytes([0, host[1], host[2], host[3]]);
+            assert_eq!(received, expected ^ 0xFF);
+            assert_eq!(
+                *expected,
+                crate::fsim::driver::crc2(params().par_crc, *mnr, host[0], &[])
+            );
+        }
+        assert!(sim.counters().crc_errors > 2000);
+    }
+
+    #[test]
+    fn typed_slot_carries_the_pdu_octets() {
+        use crate::config::{DeviceConfig, Direction, Slot};
+        let cfg = DeviceConfig::builder("pnio-dev")
+            .f_input_simulator(Slot(1))
+            .build()
+            .unwrap();
+        // Inputs: the values `DevicePort::send` writes, encoded at the
+        // fields of the slot as `SlotWriter::set` does.
+        let pdu = [0xA5, 0x70, 0x12, 0x34, 0x56];
+        let fields = cfg.fields(Slot(1), Direction::Input).unwrap();
+        assert_eq!(fields.len(), 9);
+        let mut image = vec![0u8; usize::from(cfg.input_len(Slot(1)).unwrap())];
+        for (f, v) in fields.iter().zip(input_values(&pdu)) {
+            assert_eq!(f.ty, v.field_type());
+            v.encode(&mut image[usize::from(f.byte)..], usize::from(f.bit))
+                .unwrap();
+        }
+        assert_eq!(image, pdu);
+        // Outputs: the controller's `Dint`, read raw by `DevicePort::host`,
+        // is the host PDU the driver checks.
+        let mut host = TestHost::new(params(), 0);
+        host.reset();
+        let sent = host.pdu(0);
+        let fields = cfg.fields(Slot(1), Direction::Output).unwrap();
+        assert_eq!(fields.len(), 1);
+        let mut image = vec![0u8; usize::from(cfg.output_len(Slot(1)).unwrap())];
+        Value::Dint(i32::from_be_bytes(sent[..].try_into().unwrap()))
+            .encode(&mut image[usize::from(fields[0].byte)..], 0)
+            .unwrap();
+        assert_eq!(image, sent);
+        let mut drv = Driver::new(Ok(params()), Some(params().par_crc), IN_LEN, OUT_LEN);
+        let mut ack = [0u8; PDU_LEN];
+        let info = drv.step(Some(&image), ms(0), &[CHANNELS], false, &mut ack);
+        assert_eq!(info.state, State::Running);
+        assert_eq!(drv.counters().crc_errors, 0);
+        assert_eq!(host.accept(&ack, IN_LEN), Ok(info.status));
     }
 }

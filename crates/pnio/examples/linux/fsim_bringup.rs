@@ -2,7 +2,7 @@ use clap::Parser;
 use pnio::api::{IoDevice, StartOptions};
 use pnio::config::{DeviceConfig, Slot};
 use pnio::device::RtOptions;
-use pnio::fsim::driver::status;
+use pnio::fsim::driver::{control, status};
 use pnio::fsim::fault::{Fault, Schedule};
 use pnio::fsim::runtime::{DevicePort, Event, FSim};
 use pnio::gsdml::{file_name, render, GsdmlMeta};
@@ -132,6 +132,16 @@ fn write_gsdml(dir: &Path, station: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// `octet` in hex with the names of its set bits, e.g. `0x24 [R_cons_nr Toggle_h]`.
+fn bits(octet: u8, names: &[(u8, &str)]) -> String {
+    let set: Vec<&str> = names
+        .iter()
+        .filter(|(bit, _)| octet & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    format!("{octet:#04x} [{}]", set.join(" "))
+}
+
 /// One event on one line.
 fn describe(e: &Event) -> String {
     match e {
@@ -140,6 +150,20 @@ fn describe(e: &Event) -> String {
         Event::State(s) => format!("simulator state: {s:?}"),
         Event::FaultStart(k) => format!("fault {k:?} started"),
         Event::FaultEnd(k) => format!("fault {k:?} ended"),
+        Event::Status(o) => format!("device status {}", bits(*o, &status::NAMES)),
+        Event::Control(o) => format!("host control {}", bits(*o, &control::NAMES)),
+        Event::CrcMismatch {
+            host,
+            expected,
+            mnr,
+        } => {
+            let octets: Vec<String> = host.iter().map(|o| format!("{o:02x}")).collect();
+            format!(
+                "CRC2 mismatch in host PDU [{}]: expected CRC2 {expected:#08x}, \
+                 monitoring number {mnr:#08x} (first per driver, then at most one per second)",
+                octets.join(" ")
+            )
+        }
     }
 }
 
@@ -237,7 +261,8 @@ pub fn main() {
         if !run_start_logged {
             if let Some(t) = sim.run_start() {
                 log::info!(
-                    "process values reached at {:.3} s: run start, faults count from here",
+                    "device delivers process values (FV_activated clear) at {:.3} s: \
+                     run start, faults count from here",
                     t.as_secs_f64()
                 );
                 run_start_logged = true;
@@ -275,8 +300,33 @@ pub fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{write_gsdml, Args};
+    use super::{describe, write_gsdml, Args};
     use clap::Parser;
+    use pnio::fsim::runtime::Event;
+
+    #[test]
+    fn octets_are_logged_with_their_bit_names() {
+        assert_eq!(
+            describe(&Event::Control(0x24)),
+            "host control 0x24 [R_cons_nr Toggle_h]"
+        );
+        assert_eq!(
+            describe(&Event::Status(0x1A)),
+            "device status 0x1a [Device_Fault WD_timeout FV_activated]"
+        );
+        assert_eq!(describe(&Event::Status(0)), "device status 0x00 []");
+        let line = describe(&Event::CrcMismatch {
+            host: vec![0x80, 0x01, 0x02, 0x03],
+            expected: 0x0A0B0C,
+            mnr: 5,
+        });
+        assert!(
+            line.contains("[80 01 02 03]")
+                && line.contains("0x0a0b0c")
+                && line.contains("0x000005"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn write_gsdml_produces_a_file_with_the_f_description() {

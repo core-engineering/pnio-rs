@@ -137,7 +137,7 @@ impl WrittenRecords {
     /// Keeps `data` for the key, replacing its previous record. Returns `false`, and
     /// keeps everything as it was, when `data` is over the length limit or the key is
     /// new and the store is full.
-    pub fn store(&mut self, slot: u16, subslot: u16, index: u16, data: &[u8]) -> bool {
+    pub(crate) fn store(&mut self, slot: u16, subslot: u16, index: u16, data: &[u8]) -> bool {
         let key = (slot, subslot, index);
         if data.len() > WRITTEN_RECORD_MAX_LEN
             || (!self.map.contains_key(&key) && self.map.len() >= WRITTEN_RECORD_MAX_COUNT)
@@ -156,7 +156,7 @@ impl WrittenRecords {
     }
 
     /// The last record stored for the key.
-    pub fn get(&self, slot: u16, subslot: u16, index: u16) -> Option<&WrittenRecord> {
+    pub(crate) fn get(&self, slot: u16, subslot: u16, index: u16) -> Option<&WrittenRecord> {
         self.map.get(&(slot, subslot, index))
     }
 

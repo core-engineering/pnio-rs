@@ -29,6 +29,16 @@ pub mod status {
     pub const TOGGLE_D: u8 = 0x20;
     /// Bit 6, `cons_nr_R`.
     pub const CONS_NR_R: u8 = 0x40;
+    /// Bit names, for logs.
+    pub const NAMES: [(u8, &str); 7] = [
+        (IPAR_OK, "iPar_OK"),
+        (DEVICE_FAULT, "Device_Fault"),
+        (CE_CRC, "CE_CRC"),
+        (WD_TIMEOUT, "WD_timeout"),
+        (FV_ACTIVATED, "FV_activated"),
+        (TOGGLE_D, "Toggle_d"),
+        (CONS_NR_R, "cons_nr_R"),
+    ];
 }
 
 /// Control octet bits, host to device (7.1.3, Figure 18).
@@ -49,6 +59,17 @@ pub mod control {
     pub const CHF_ACK: u8 = 0x40;
     /// Bit 7, loop-back check.
     pub const LOOPCHECK: u8 = 0x80;
+    /// Bit names, for logs.
+    pub const NAMES: [(u8, &str); 8] = [
+        (IPAR_EN, "iPar_EN"),
+        (OA_REQ, "OA_Req"),
+        (R_CONS_NR, "R_cons_nr"),
+        (USE_TO2, "Use_TO2"),
+        (ACTIVATE_FV, "activate_FV"),
+        (TOGGLE_H, "Toggle_h"),
+        (CHF_ACK, "ChF_Ack"),
+        (LOOPCHECK, "Loopcheck"),
+    ];
 }
 
 /// Octets after the F-I/O data: status or control octet, then 3-octet CRC2.
@@ -107,6 +128,19 @@ pub struct Counters {
     pub wd_timeouts: u64,
 }
 
+/// The last host PDU whose CRC2 did not match (see [`Driver::last_crc_error`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrcMismatch {
+    /// Control octet received.
+    pub control: u8,
+    /// CRC2 received.
+    pub received: u32,
+    /// CRC2 the device expected.
+    pub expected: u32,
+    /// Monitoring number the device used.
+    pub mnr: u32,
+}
+
 /// Outcome of one [`Driver::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepInfo {
@@ -147,6 +181,7 @@ pub struct Driver {
     /// Device PDU last prepared (`in_len + TRAILER_LEN` octets).
     ack: Vec<u8>,
     counters: Counters,
+    last_crc_error: Option<CrcMismatch>,
 }
 
 /// Fields of a received host PDU used by the transitions.
@@ -203,6 +238,7 @@ impl Driver {
             timer_start: Duration::ZERO,
             ack: vec![0; in_len + TRAILER_LEN],
             counters: Counters::default(),
+            last_crc_error: None,
         }
     }
 
@@ -291,6 +327,12 @@ impl Driver {
         self.counters
     }
 
+    /// The last CRC2 fault detected (one per [`Counters::crc_errors`]), `None`
+    /// before the first.
+    pub fn last_crc_error(&self) -> Option<CrcMismatch> {
+        self.last_crc_error
+    }
+
     /// Watchdog time in use (`F_WD_Time`, or 1 s with unusable parameters),
     /// `None` when the device is silent.
     pub fn wd_time(&self) -> Option<Duration> {
@@ -302,11 +344,21 @@ impl Driver {
         host.len() == self.out_len + TRAILER_LEN && host.iter().any(|&b| b != 0)
     }
 
-    /// CRC2 of the host PDU against the current monitoring number.
-    fn host_crc_ok(&self, crc_fp: u16, host: &[u8]) -> bool {
+    /// CRC2 of the host PDU against the current monitoring number; a
+    /// mismatch is kept for [`Driver::last_crc_error`].
+    fn host_crc_ok(&mut self, crc_fp: u16, host: &[u8]) -> bool {
         let n = self.out_len;
-        let got = u32::from_be_bytes([0, host[n + 1], host[n + 2], host[n + 3]]);
-        got == crc2(crc_fp, self.mnr, host[n], &host[..n])
+        let received = u32::from_be_bytes([0, host[n + 1], host[n + 2], host[n + 3]]);
+        let expected = crc2(crc_fp, self.mnr, host[n], &host[..n]);
+        if received != expected {
+            self.last_crc_error = Some(CrcMismatch {
+                control: host[n],
+                received,
+                expected,
+                mnr: self.mnr,
+            });
+        }
+        received == expected
     }
 
     /// `RESETxD` (Table 7).
@@ -718,6 +770,24 @@ mod tests {
         let mut pdu = [0u8; 5];
         let info = drv.step(None, t + ms(100), &[IN], false, &mut pdu);
         assert_eq!(info.state, State::Running);
+    }
+
+    #[test]
+    fn crc_mismatch_keeps_what_was_received_and_expected() {
+        let (mut host, mut drv) = setup();
+        let t = start(&mut host, &mut drv);
+        assert_eq!(drv.last_crc_error(), None);
+        let good = host.pdu(0);
+        let mut h = good.clone();
+        h[3] ^= 0x01;
+        let mut pdu = [0u8; 5];
+        drv.step(Some(&h), t + ms(10), &[IN], false, &mut pdu);
+        let m = drv.last_crc_error().expect("mismatch kept");
+        let crc = |p: &[u8]| u32::from_be_bytes([0, p[1], p[2], p[3]]);
+        assert_eq!(m.control, h[0]);
+        assert_eq!(m.received, crc(&h));
+        assert_eq!(m.expected, crc(&good));
+        assert_eq!(m.expected, crc2(params().par_crc, m.mnr, h[0], &[]));
     }
 
     /// Running driver and the last host PDU it acknowledged at `t`.

@@ -586,8 +586,18 @@ Found in review:
 - **The allowed-value strings of the F GSDML fragment** (`fsim::desc::f_input_submodule_xml`)
   duplicate the CRC0 parameter table (`our_params`) without a test that checks one against the
   other.
-- **The written-record store also keeps records written to indices nothing interprets**: a
-  controller Read of those indices does not return them. The store also gets no final sync
-  when the device thread ends.
+- **The written-record store also keeps records written to indices nothing interprets**: they
+  use up its 16 keys, so a controller writing many such indices can leave no room for the
+  F-parameter record (a refused record is logged at `warn`). A controller Read of those indices
+  returns them. The store also gets no final sync when the device thread ends.
+- **A `crc` fault armed during a `silent` fault** waits for the silence to end: the driver is not
+  stepped, so no new host message can start the corruption.
+- **A fault time past the range of `Duration`** (start or end) means "never": the fault never
+  starts, or never ends.
+- **No test of the `IoDevice::written_record` mirror**: the copy of the store the device
+  thread publishes needs a live device to be tested.
+- **Reserved bits of the two F-parameter flag octets are ignored** by the parameter check.
+- **R/H switchover**: it causes a reconnection, so a new F-parameter record and a driver
+  restart.
 - **CRC2 wire octet order and the three CRC2 reference values** are self-consistent only until
   the bench confirms them.

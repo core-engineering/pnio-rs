@@ -4,8 +4,9 @@
 //! One device, slot 1 = the simulated F input module (8 channels, `pnio::fsim`). Write its
 //! GSDML with `--write-gsdml <dir>`, import it in TIA, give the F slot an F-destination
 //! address, then run the simulator with the same `--f-dest-add` on the interface facing the
-//! F-CPU. The run logs every simulator event and ends (SIGINT/SIGTERM) with the counters,
-//! the time spent with fail-safe values and the verdict line
+//! F-CPU. The run logs every simulator event (states, changes of the status and control
+//! octets, CRC2 faults in the F-CPU's PDUs) and ends (SIGINT/SIGTERM) with the counters,
+//! the fail-safe time and the verdict line
 //! `F exchange reached process values: yes|no`. `--inject` schedules faults, counted from
 //! the run start. Needs cap_net_raw + cap_net_admin (AF_PACKET), like `typed_bringup`.
 //!

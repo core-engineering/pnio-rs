@@ -122,14 +122,20 @@ pub(crate) fn f_input_submodule_xml(n: u16, texts: &mut Vec<(String, String)>) -
         bits.push_str(&format!(
             "                    <BitDataItem BitOffset=\"{b}\" TextId=\"M{n}_In0_b{b}\"/>\n"
         ));
-        texts.push((format!("M{n}_In0_b{b}"), format!("Channel {b}")));
+        texts.push((format!("M{n}_In0_b{b}"), format!("Simulated channel {b}")));
     }
     texts.push((
         format!("M{n}_Info"),
         format!("SIMULATOR - NOT A SAFETY DEVICE. Slot {n}: 8 simulated F input channels"),
     ));
-    texts.push((format!("M{n}_In0"), "F input channels 0..7".into()));
-    texts.push((format!("M{n}_FTrailer"), "F message trailer".into()));
+    texts.push((
+        format!("M{n}_In0"),
+        "Simulated F input channels 0..7".into(),
+    ));
+    texts.push((
+        format!("M{n}_FTrailer"),
+        "Simulated F message trailer".into(),
+    ));
     format!(
         r#"            <VirtualSubmoduleItem ID="M{n}_SM" SubmoduleIdentNumber="0x00000001" PROFIsafeSupported="true" MayIssueProcessAlarm="false">
               <IOData F_IO_StructureDescVersion="1" F_IO_StructureDescCRC="{structure}">

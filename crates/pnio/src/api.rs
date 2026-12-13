@@ -558,7 +558,11 @@ impl IoDevice {
     /// The last record the controller wrote to `index` of the first submodule of `slot`
     /// (subslot 1), when `pnio` does not interpret that index. Kept across ARs.
     #[cfg(feature = "fsim")]
-    pub fn written_record(&self, slot: Slot, index: u16) -> Option<crate::cm::WrittenRecord> {
+    pub(crate) fn written_record(
+        &self,
+        slot: Slot,
+        index: u16,
+    ) -> Option<crate::cm::WrittenRecord> {
         self.written
             .lock()
             .unwrap_or_else(|e| e.into_inner())

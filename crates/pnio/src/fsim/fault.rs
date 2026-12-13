@@ -2,11 +2,12 @@
 //!
 //! A fault is written `<kind>@<at>[:<duration>]`, times in seconds with up to
 //! nine decimals, `at` counted from the run start (the first moment the
-//! simulator delivers process values):
+//! simulator is Running with `FV_activated` clear in its status):
 //!
 //! - `crc@<at>`: corrupts the CRC2 of the next acknowledgment, the first one
 //!   that answers a new host message after `at`, and of its repeats, until
-//!   the following host message (no duration);
+//!   the following host message or twice `F_WD_Time` after the corruption
+//!   began (no duration);
 //! - `silent@<at>[:<duration>]`: the simulator stops answering for
 //!   `duration` (default twice `F_WD_Time`);
 //! - `device-fault@<at>[:<duration>]`: the simulated module reports a device

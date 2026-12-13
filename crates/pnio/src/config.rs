@@ -147,6 +147,11 @@ pub enum ConfigError {
     #[cfg(feature = "fsim")]
     #[error("more than one F slot declared; the simulator has one")]
     TooManyFSlots,
+    /// A slot other than the F slot uses the module ident of the simulated F
+    /// input module.
+    #[cfg(feature = "fsim")]
+    #[error("slot {0} uses the module ident of the F input simulator but is not the F slot")]
+    FModuleIdentOnOtherSlot(u16),
 }
 
 /// Lay out `fields` per the declaration-order rule: `Bool`s pack 8 per byte
@@ -288,7 +293,7 @@ impl DeviceConfig {
     }
     /// Whether `slot` is the simulated F slot.
     #[cfg(feature = "fsim")]
-    pub fn is_f_slot(&self, slot: Slot) -> bool {
+    pub(crate) fn is_f_slot(&self, slot: Slot) -> bool {
         self.f_slots.contains(&slot)
     }
     /// The device's I&M0 identity.
@@ -594,6 +599,13 @@ impl DeviceConfigBuilder {
                 .copied()
                 .unwrap_or(0x100 + slot.0 as u32)
         };
+        #[cfg(feature = "fsim")]
+        if let Some(sm) = submodules.iter().find(|s| {
+            !self.f_slots.contains(&s.slot)
+                && ident_of(s.slot) == crate::fsim::desc::F_INPUT_MODULE_IDENT
+        }) {
+            return Err(ConfigError::FModuleIdentOnOtherSlot(sm.slot.0));
+        }
         let mut derived = Vec::with_capacity(submodules.len());
         for (i, sm) in submodules.iter().enumerate() {
             if sm.slot.0 == 0 {
@@ -1312,5 +1324,23 @@ mod fsim_tests {
             .build()
             .unwrap_err();
         assert_eq!(err, ConfigError::TooManyFSlots);
+    }
+
+    #[test]
+    fn f_module_ident_on_another_slot_is_rejected() {
+        let err = DeviceConfig::builder("pnio-dev")
+            .f_input_simulator(Slot(1))
+            .input(Slot(2), &[FieldType::Bool; 8])
+            .module_ident(Slot(2), F_INPUT_MODULE_IDENT)
+            .build()
+            .unwrap_err();
+        assert_eq!(err, ConfigError::FModuleIdentOnOtherSlot(2));
+        // Also without any F slot.
+        let err = DeviceConfig::builder("pnio-dev")
+            .input(Slot(3), &[FieldType::Bool; 8])
+            .module_ident(Slot(3), F_INPUT_MODULE_IDENT)
+            .build()
+            .unwrap_err();
+        assert_eq!(err, ConfigError::FModuleIdentOnOtherSlot(3));
     }
 }

@@ -294,7 +294,7 @@ impl Cm {
 
     /// The records the controller wrote to indices `pnio` does not interpret.
     #[cfg(feature = "fsim")]
-    pub fn written_records(&self) -> &WrittenRecords {
+    pub(crate) fn written_records(&self) -> &WrittenRecords {
         &self.written
     }
 
@@ -763,8 +763,18 @@ impl Cm {
                 _ => {
                     // Answered OK whether kept or not.
                     #[cfg(feature = "fsim")]
-                    if self.model.find(r.slot, r.subslot).is_some() {
-                        self.written.store(r.slot, r.subslot, r.index, &r.data);
+                    if self.model.find(r.slot, r.subslot).is_some()
+                        && !self.written.store(r.slot, r.subslot, r.index, &r.data)
+                    {
+                        log::warn!(
+                            "record written to slot {} subslot {:#x} index {:#x} ({} octets) \
+                             not kept: over {WRITTEN_RECORD_MAX_LEN} octets, or \
+                             {WRITTEN_RECORD_MAX_COUNT} other indices already kept",
+                            r.slot,
+                            r.subslot,
+                            r.index,
+                            r.data.len()
+                        );
                     }
                     PnioStatus::OK
                 }

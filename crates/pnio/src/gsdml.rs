@@ -769,6 +769,14 @@ mod fsim_tests {
         assert!(xml.contains(
             "Value=\"SIMULATOR - NOT A SAFETY DEVICE. Slot 2: 8 simulated F input channels\""
         ));
+        for text in [
+            "Simulated channel 0",
+            "Simulated channel 7",
+            "Simulated F input channels 0..7",
+            "Simulated F message trailer",
+        ] {
+            assert!(xml.contains(&format!("Value=\"{text}\"")), "{text}");
+        }
     }
 
     #[test]

@@ -34,6 +34,10 @@
 - The CRC fault corrupts an acknowledgment the host has not read yet.
 - Reserved bits of the two flag octets are ignored by the parameter check.
 - Test names and counts in Tasks 3 and 6 grew accordingly (see the code).
+- Run start, fault timeline and verdict follow the device side (Running, `FV_activated` clear), not `process_outputs`.
+- Fail-safe time: after the run start, status with `FV_activated` or `Device_Fault`, plus the Silent faults.
+- The CRC fault also ends twice `F_WD_Time` after the corruption began.
+- GSDML texts of the F slot say "Simulated" (channels, input data, trailer).
 
 ## Review Focus
 
