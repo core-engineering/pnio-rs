@@ -74,10 +74,12 @@ Two risks carry the whole idea, and neither can be settled on paper:
   bench owner. The plan must list these as numbered manual steps.
 - `sudo` on the edge needs a password: `setcap` on each new binary is a
   manual step too.
-- The branch stays local, and nothing is pushed, until the conditions
-  the PROFIBUS and PROFINET organisation attaches to PROFIsafe
-  (licence, patents, policy of clause 10) have been checked and the
-  owner has decided.
+- The F work lives on a dedicated branch (`feat/fsim-proof`). It is not
+  merged into `main` and not pushed without the owner's decision; other
+  work continues on `main` and the branch is rebased on it as needed.
+- Before any push, the conditions the PROFIBUS and PROFINET
+  organisation attaches to PROFIsafe (licence, patents, policy of
+  clause 10) are checked and reported to the owner.
 - MSRV, lint and test rules of the repository apply unchanged.
 
 ## Approaches
@@ -173,7 +175,9 @@ and state that the module is experimental and exempt from the
 compatibility promise. The protocol logic is pure, with no I/O, so
 everything except the bench is unit tested:
 
-- `crc`: the three polynomials, table-driven, checked against Annex A.
+- `crc`: the 16-bit and 24-bit polynomials, checked against Annex A.
+  (The 32-bit one is only needed by the expanded protocol and by
+  version 2 of the structure description; neither is built here.)
 - `params`: parse and check the F-parameter record: `F_Par_CRC`,
   `F_Dest_Add` equal to the address given to the simulator,
   `F_Source_Add` and `F_WD_Time` non-zero, `F_CRC_Length` = 3 octets,
@@ -192,8 +196,8 @@ everything except the bench is unit tested:
 Glue to the rest of the crate, also behind the feature:
 
 - Configuration: a slot can be declared as a simulated F-input
-  submodule (number of channels). Typed calls on that slot fail with an
-  existing error.
+  submodule. Internally it is an ordinary slot of 5 input and 4 output
+  octets; the application must leave it to the F layer.
 - Records: the F-parameter record written to that submodule is kept and
   handed to the F layer; a read returns the last record written.
 - Cyclic data: the F layer reads the host octets with the existing
@@ -258,8 +262,7 @@ with `F_WD_Time_2`).
 - **Shape of the plan.** The plan covers the loop-back extension only and
   ends at the bench session. Bench steps 1 and 2 are a gate: on failure,
   stop, write the finding, and plan the expanded protocol separately.
-  `crc` holds the three polynomials because the description CRCs need
-  them; the driver is not parameterised for the expanded protocol.
+  The driver is not parameterised for the expanded protocol.
 - **Repeated host data.** The driver is level-driven. The loop may read
   the same host octets many times between two controller updates; that
   is harmless. The monitoring number steps only on an edge of
