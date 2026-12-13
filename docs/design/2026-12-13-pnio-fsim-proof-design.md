@@ -40,8 +40,9 @@ Two risks carry the whole idea, and neither can be settled on paper:
   a nominal F exchange with the bench F-CPU (S7-1518HF pair).
 - One passivation and one reintegration seen in TIA Portal, for each of
   three provoked faults: corrupted PDU, late PDU, device fault.
-- The three generic gaps of `pnio` closed, without any F-specific
-  knowledge entering the `pnio` crate.
+- The F layer lives in `pnio` as an experimental module behind a
+  compile-time feature that is off by default. A build without the
+  feature is unchanged.
 
 ## Non-goals
 
@@ -62,7 +63,8 @@ Two risks carry the whole idea, and neither can be settled on paper:
   wording, file name or GSDML text that omits the word "simulator".
 - Text of the IEC standard in the repository. Values, clause and table
   numbers only.
-- F-specific code inside the `pnio` crate.
+- F code compiled into a default build of `pnio`, or any change of
+  behaviour or of generated GSDML when the feature is off.
 
 ## Constraints
 
@@ -72,8 +74,10 @@ Two risks carry the whole idea, and neither can be settled on paper:
   bench owner. The plan must list these as numbered manual steps.
 - `sudo` on the edge needs a password: `setcap` on each new binary is a
   manual step too.
-- The branch stays local until the owner decides where F code may live
-  (public repository or private one). Nothing here is pushed.
+- The branch stays local, and nothing is pushed, until the conditions
+  the PROFIBUS and PROFINET organisation attaches to PROFIsafe
+  (licence, patents, policy of clause 10) have been checked and the
+  owner has decided.
 - MSRV, lint and test rules of the repository apply unchanged.
 
 ## Approaches
@@ -95,24 +99,23 @@ refuses the first, and a follow-up otherwise.
 
 **Where the F code lives.**
 
-- *Inside `pnio`, behind a feature.* One crate, but F knowledge enters a
-  published crate.
-- *A separate crate in the workspace, `pnio-fsim`, `publish = false`.*
-  `pnio` only gains generic hooks; the F layer depends on `pnio` like any
-  application.
-- *A separate private repository.* Cleanest for the public question, but
-  a second repository to keep in step during a proof.
+- *A separate unpublished crate.* Keeps F code out of the published
+  crate, but forces `pnio` to grow public hooks designed in a hurry
+  (record handler, opaque submodule, GSDML override) for a proof that
+  may be rewritten.
+- *A separate private repository.* Same, plus a second repository to
+  keep in step.
+- *Inside `pnio`, module `fsim`, behind the feature `fsim`, off by
+  default.* One crate. The F layer uses the internal layers directly, so
+  no new general-purpose public API is needed. The code is published
+  with the crate once pushed.
 
-Chosen: separate crate in the workspace, never published to crates.io.
-Moving it to a private repository later is a directory move.
-
-**How much of `pnio` changes.**
-
-- *Reach into the hidden layers* (`IoDevice::image()`, post-process the
-  GSDML string). No change to `pnio`, but the proof would rest on
-  internals and say nothing about what the real tool needs.
-- *Add three generic public hooks.* Chosen. They are useful beyond F
-  (any application with its own parameter record or opaque process data).
+Chosen: inside `pnio`, behind the feature. `pnio` itself is an
+uncertified stack published with warnings; the same treatment applies
+to the F layer, with a harder warning because misuse is graver: the
+module forges, on purpose, the evidence an F-host relies on. The module
+is marked experimental and sits outside the semantic-versioning promise
+of the crate.
 
 ## Design
 
@@ -146,30 +149,29 @@ Moving it to a private repository later is a directory move.
   (`0xDBF9`), the structure CRC examples of Tables 25 to 32, the CRC
   tables of Annex A. They become unit tests (values only).
 
-### Changes to `pnio` (generic, no F knowledge)
+### What `pnio` lacks today
 
-1. **Record hook.** Today a write to an index `pnio` does not know is
-   answered OK and dropped (`Cm::write_statuses`), and a read is refused.
-   An application can register a handler that receives each such write
-   (API, slot, subslot, index, data) and may refuse it with a status;
-   and that may serve a read. Without a handler, behaviour is unchanged.
-2. **Opaque submodule.** A slot can be declared with a raw input length
-   and a raw output length instead of typed fields. The application
-   writes its input bytes and reads its output bytes (with the existing
-   validity information) through the public API. Typed calls on such a
-   slot fail with an existing error.
-3. **GSDML override per slot.** For a given slot the application supplies
-   the extra attributes of the submodule element, the content of
-   `IOData`, and extra child elements. The generator emits them verbatim.
-   The schema version emitted is raised if the F elements require it;
-   the nominal GSDML of a device without overrides stays byte-for-byte
-   identical.
+1. **Records.** A write to an index `pnio` does not know is answered OK
+   and dropped (`Cm::write_statuses`); a read is refused. Nothing
+   reaches the application.
+2. **Opaque process data.** A slot is declared with typed fields only;
+   input octets can be written raw only through a hidden accessor.
+3. **GSDML.** The generator has no notion of an F-submodule: no
+   `PROFIsafeSupported`, no `F_ParameterRecordDataItem`, no description
+   CRCs, no message trailer data type.
 
-### The `pnio-fsim` crate
+All three are closed inside the crate, compiled only with the feature.
+No new public API outside `pnio::fsim`. A general record handler or
+opaque submodule for ordinary applications is a separate subject, noted
+in FOLLOWUPS.
 
-`crates/pnio-fsim`, `publish = false`, README opening with the test-tool
-warning. Pure logic, no I/O, so everything except the bench is unit
-tested:
+### The `fsim` module
+
+`crates/pnio/src/fsim/`, compiled with `--features fsim`. The module
+documentation and the README section open with the test-tool warning,
+and state that the module is experimental and exempt from the
+compatibility promise. The protocol logic is pure, with no I/O, so
+everything except the bench is unit tested:
 
 - `crc`: the three polynomials, table-driven, checked against Annex A.
 - `params`: parse and check the F-parameter record: `F_Par_CRC`,
@@ -179,18 +181,32 @@ tested:
   one. A failed check keeps the driver in fail-safe values with
   `Device_Fault` set and is logged.
 - `driver`: the F-device state machine of Table 13 as a step function:
-  input is the latest output bytes from the host (or none), the elapsed
+  input is the latest output octets from the host (or none), the elapsed
   time and the process inputs; output is the PDU to send and the process
   outputs to use. Time is passed in, not read.
-- `gsdml`: builds the per-slot override for an F-submodule and computes
-  both description CRCs.
+- `gsdml`: the F-submodule description and both description CRCs.
 - `fault`: a schedule of provoked faults applied between the driver and
   the wire: corrupt the CRC2 of one PDU, withhold the acknowledgment for
   a duration, raise `Device_Fault` for a duration.
 
+Glue to the rest of the crate, also behind the feature:
+
+- Configuration: a slot can be declared as a simulated F-input
+  submodule (number of channels). Typed calls on that slot fail with an
+  existing error.
+- Records: the F-parameter record written to that submodule is kept and
+  handed to the F layer; a read returns the last record written.
+- Cyclic data: the F layer reads the host octets with the existing
+  validity information and writes the device octets.
+- GSDML: the generator emits the F description for such a slot.
+- Public surface: what an application needs to run the simulator
+  (declare the slot, set the F-destination address, set the channel
+  values, schedule faults, read the driver state and counters).
+
 ### The proof binary
 
-An example in `pnio-fsim` (Linux, same pattern as `typed_bringup`):
+An example of `pnio` that requires the feature (Linux, same pattern as
+`typed_bringup`):
 
 - Device: the usual DAP plus one F-submodule, 1 octet of inputs (8
   boolean channels), no outputs. PDU: 5 octets in, 4 octets out.
@@ -284,7 +300,8 @@ with `F_WD_Time_2`).
 
 ## What is left to the builder
 
-- Exact names and signatures of the three `pnio` hooks.
+- Names and signatures of the `fsim` public surface and of the internal
+  glue.
 - Record index of the F-parameter record and the submodule identifiers.
 - Internal structure of the driver, as long as it is a pure step
   function traceable to Table 13 transition by transition.
@@ -294,7 +311,7 @@ with `F_WD_Time_2`).
 ## Decisions taken by the author, open to correction
 
 - Loop-back extension first, expanded protocol as fallback.
-- Separate unpublished crate in the workspace; branch local.
+- Branch local until the PROFIsafe conditions are checked.
 - No F diagnosis messages in the proof (the `pnio` channel error type is
   a closed set today); logged in FOLLOWUPS as a need of the full tool.
 - F-destination address given on the command line.
