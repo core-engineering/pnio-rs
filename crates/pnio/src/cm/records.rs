@@ -105,6 +105,67 @@ const INDEX_AR_DATA: u16 = 0xF820;
 /// The AR's diagnosis, in the same case as [`INDEX_AR_DATA`].
 const INDEX_AR_DIAGNOSIS: u16 = 0xF00C;
 
+/// Longest record [`WrittenRecords`] keeps, in octets.
+#[cfg(feature = "fsim")]
+pub const WRITTEN_RECORD_MAX_LEN: usize = 256;
+/// Most distinct `(slot, subslot, index)` keys [`WrittenRecords`] keeps.
+#[cfg(feature = "fsim")]
+pub const WRITTEN_RECORD_MAX_COUNT: usize = 16;
+
+/// A record the controller wrote to an index `pnio` does not interpret.
+#[cfg(feature = "fsim")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenRecord {
+    /// Device-wide write counter: 1 for the first stored write, then increasing.
+    pub seq: u64,
+    /// The record data of the last write to the key.
+    pub data: Vec<u8>,
+}
+
+/// The last record written to each unknown `(slot, subslot, index)`, bounded by
+/// [`WRITTEN_RECORD_MAX_LEN`] and [`WRITTEN_RECORD_MAX_COUNT`]. Not cleared when an
+/// AR ends.
+#[cfg(feature = "fsim")]
+#[derive(Debug, Clone, Default)]
+pub struct WrittenRecords {
+    map: std::collections::BTreeMap<(u16, u16, u16), WrittenRecord>,
+    last_seq: u64,
+}
+
+#[cfg(feature = "fsim")]
+impl WrittenRecords {
+    /// Keeps `data` for the key, replacing its previous record. Returns `false`, and
+    /// keeps everything as it was, when `data` is over the length limit or the key is
+    /// new and the store is full.
+    pub fn store(&mut self, slot: u16, subslot: u16, index: u16, data: &[u8]) -> bool {
+        let key = (slot, subslot, index);
+        if data.len() > WRITTEN_RECORD_MAX_LEN
+            || (!self.map.contains_key(&key) && self.map.len() >= WRITTEN_RECORD_MAX_COUNT)
+        {
+            return false;
+        }
+        self.last_seq += 1;
+        self.map.insert(
+            key,
+            WrittenRecord {
+                seq: self.last_seq,
+                data: data.to_vec(),
+            },
+        );
+        true
+    }
+
+    /// The last record stored for the key.
+    pub fn get(&self, slot: u16, subslot: u16, index: u16) -> Option<&WrittenRecord> {
+        self.map.get(&(slot, subslot, index))
+    }
+
+    /// The `seq` of the latest stored write (0 when none): changes with every store.
+    pub(crate) fn last_seq(&self) -> u64 {
+        self.last_seq
+    }
+}
+
 /// Everything [`read_record`] needs that is not in the request.
 pub struct RecordCtx<'a> {
     /// The device's slot/submodule model, used to check `(slot, subslot)` is known.
@@ -116,6 +177,9 @@ pub struct RecordCtx<'a> {
     /// The port/interface (PDEV) records, when the device runs LLDP; `None` leaves
     /// every PDEV index to the "invalid index" fallback.
     pub pdev: Option<&'a Pdev>,
+    /// The records written to indices `pnio` does not interpret.
+    #[cfg(feature = "fsim")]
+    pub written: &'a WrittenRecords,
 }
 
 /// Serve one record read: `Some(record bytes)` for an index we answer on that
@@ -143,6 +207,12 @@ pub fn read_record(req: &ReadReq, ctx: &RecordCtx) -> Option<Vec<u8>> {
         INDEX_IM0 => Some(encode_im0(ctx.model.vendor_id, ctx.im0, IM_SUPPORTED_DAP)),
         INDEX_IM1..=INDEX_IM3 => ctx.im.read(req.index),
         INDEX_AR_DATA | INDEX_AR_DIAGNOSIS => Some(Vec::new()),
+        #[cfg(feature = "fsim")]
+        _ => ctx
+            .written
+            .get(req.slot, req.subslot, req.index)
+            .map(|w| w.data.clone()),
+        #[cfg(not(feature = "fsim"))]
         _ => None,
     }
 }
@@ -222,6 +292,40 @@ mod tests {
 
     const BLOCKS: usize = RPC_OFF + 80 + 20;
 
+    #[cfg(feature = "fsim")]
+    #[test]
+    fn store_and_get_round_trip_with_increasing_seq() {
+        let mut w = WrittenRecords::default();
+        assert!(w.store(1, 1, 5, &[1]));
+        assert!(w.store(1, 1, 5, &[2, 3]));
+        let r = w.get(1, 1, 5).unwrap();
+        assert_eq!((r.seq, r.data.as_slice()), (2, &[2u8, 3][..]));
+        assert!(w.get(1, 1, 6).is_none());
+    }
+
+    #[cfg(feature = "fsim")]
+    #[test]
+    fn oversize_record_is_not_stored() {
+        let mut w = WrittenRecords::default();
+        assert!(!w.store(1, 1, 5, &[0; WRITTEN_RECORD_MAX_LEN + 1]));
+        assert!(w.get(1, 1, 5).is_none());
+        assert!(w.store(1, 1, 5, &[0; WRITTEN_RECORD_MAX_LEN]));
+        assert!(!w.store(1, 1, 5, &[0; WRITTEN_RECORD_MAX_LEN + 1]));
+        assert_eq!(w.get(1, 1, 5).unwrap().seq, 1, "previous record kept");
+    }
+
+    #[cfg(feature = "fsim")]
+    #[test]
+    fn seventeenth_key_is_not_stored() {
+        let mut w = WrittenRecords::default();
+        for i in 0..WRITTEN_RECORD_MAX_COUNT as u16 {
+            assert!(w.store(1, 1, i, &[1]));
+        }
+        assert!(!w.store(1, 1, 99, &[1]));
+        assert!(w.get(1, 1, 99).is_none());
+        assert!(w.store(1, 1, 0, &[2]), "an existing key is still replaced");
+    }
+
     #[test]
     fn read_req_parses_the_cpu_im0_request() {
         let r = ReadReq::parse(&golden_alarm("im0_read_req")[BLOCKS..]).unwrap();
@@ -261,6 +365,8 @@ mod tests {
                 im0: &im0,
                 im: &store,
                 pdev: None,
+                #[cfg(feature = "fsim")]
+                written: &WrittenRecords::default(),
             },
         )
         .unwrap();
@@ -280,6 +386,8 @@ mod tests {
             im0: &im0,
             im: &store,
             pdev: None,
+            #[cfg(feature = "fsim")]
+            written: &WrittenRecords::default(),
         };
         let mut req = ReadReq::parse(&golden_alarm("im0_read_req")[BLOCKS..]).unwrap();
         req.index = INDEX_IM1;
@@ -314,6 +422,8 @@ mod tests {
             im0: &im0,
             im: &store,
             pdev: None,
+            #[cfg(feature = "fsim")]
+            written: &WrittenRecords::default(),
         };
         let want = crate::im::encode_im0(model.vendor_id, &im0, IM_SUPPORTED_DAP);
         let mut req = ReadReq::parse(&golden_alarm("im0_read_req")[BLOCKS..]).unwrap();
@@ -386,6 +496,8 @@ mod tests {
             im0: &im0,
             im: &store,
             pdev: Some(&pdev),
+            #[cfg(feature = "fsim")]
+            written: &WrittenRecords::default(),
         };
         let req = |index, subslot| ReadReq {
             seq: 0,
@@ -415,6 +527,8 @@ mod tests {
             im0: &im0,
             im: &store,
             pdev: None,
+            #[cfg(feature = "fsim")]
+            written: &WrittenRecords::default(),
         };
         for index in [0xF820, 0xF00C] {
             let req = ReadReq {

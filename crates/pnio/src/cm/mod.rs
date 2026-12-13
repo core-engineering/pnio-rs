@@ -28,6 +28,10 @@ pub use records::{
     build_read_res, read_record, write_im_record, write_pdev_record, ReadReq, RecordCtx,
     MAX_PDEV_RECORD_LEN,
 };
+#[cfg(feature = "fsim")]
+pub use records::{
+    WrittenRecord, WrittenRecords, WRITTEN_RECORD_MAX_COUNT, WRITTEN_RECORD_MAX_LEN,
+};
 pub use status::{
     alarm_cr_field, ar_field, block_field, expected_submodule_field, iocr_field, CmrpcReason,
     ConnectBlock, PnioStatus,
@@ -221,6 +225,9 @@ pub struct Cm {
     /// Read/Write serve its records synchronously inside [`Cm::handle_datagram`]; the
     /// device loop reaches it through [`Cm::pdev_mut`].
     pdev: Option<Pdev>,
+    /// The records written to indices we do not interpret; kept across ARs.
+    #[cfg(feature = "fsim")]
+    written: WrittenRecords,
     /// Cached responses, keyed by `(activity, seq_num)`, FIFO eviction at
     /// [`CACHE_CAPACITY`] entries: the PDUs sent for the call (one, or every fragment).
     cache: VecDeque<CachedResponse>,
@@ -246,6 +253,8 @@ impl Cm {
             current_call_seq: None,
             controller_addr: None,
             pdev: None,
+            #[cfg(feature = "fsim")]
+            written: WrittenRecords::default(),
             cache: VecDeque::new(),
             reasm: Reassembler::new(),
             #[cfg(test)]
@@ -281,6 +290,12 @@ impl Cm {
     /// function/location after a controller Write).
     pub fn im_store(&self) -> &ImStore {
         &self.im
+    }
+
+    /// The records the controller wrote to indices `pnio` does not interpret.
+    #[cfg(feature = "fsim")]
+    pub fn written_records(&self) -> &WrittenRecords {
+        &self.written
     }
 
     /// The I&M1-3 store, for ResetToFactory.
@@ -745,7 +760,14 @@ impl Cm {
                     None => PnioStatus::OK,
                     Some(p) => write_pdev_record(p, r, now, &mut actions),
                 },
-                _ => PnioStatus::OK,
+                _ => {
+                    // Answered OK whether kept or not.
+                    #[cfg(feature = "fsim")]
+                    if self.model.find(r.slot, r.subslot).is_some() {
+                        self.written.store(r.slot, r.subslot, r.index, &r.data);
+                    }
+                    PnioStatus::OK
+                }
             })
             .collect();
         (statuses, actions)
@@ -824,6 +846,8 @@ impl Cm {
             im0: &self.im0,
             im: &self.im,
             pdev: self.pdev.as_ref(),
+            #[cfg(feature = "fsim")]
+            written: &self.written,
         };
         match read_record(req, &ctx) {
             Some(data) => respond_ok(build_read_res(req, &data)),
@@ -2003,6 +2027,72 @@ mod tests {
         assert!(record
             .iter()
             .all(|(h, _)| h.block_type == crate::pdev::records::ty::MULTIPLE_BLOCK_HEADER));
+    }
+
+    /// Sends a synthetic Write of `data` to `(slot, subslot, index)` and returns the
+    /// record status octets of the response.
+    #[cfg(feature = "fsim")]
+    fn write_record_status(
+        cm: &mut Cm,
+        slot: u16,
+        subslot: u16,
+        index: u16,
+        data: &[u8],
+        now: Instant,
+    ) -> [u8; 4] {
+        let blocks = synthetic_write_record(golden_ar(), slot, subslot, index, data);
+        let out = cm
+            .handle_datagram(&rpc_request(&pdu("write_req"), &blocks, 0x300), cpu(), now)
+            .unwrap();
+        let (n, res) = NdrResponse::parse(&out.send[0].bytes[RpcHeader::LEN..], Drep::BIG).unwrap();
+        assert!(PnioStatus(n.status).is_ok());
+        res[44..48].try_into().unwrap()
+    }
+
+    #[cfg(feature = "fsim")]
+    #[test]
+    fn unknown_index_write_is_stored_and_answered_ok() {
+        let now = Instant::now();
+        let mut cm = cm_with_pdev_in_data(now);
+        // The Connect-phase Write may already have stored records.
+        let before = cm.written_records().last_seq();
+        assert_eq!(
+            write_record_status(&mut cm, 0, 1, 1, &[1, 2, 3], now),
+            [0, 0, 0, 0]
+        );
+        let w = cm.written_records().get(0, 1, 1).expect("stored");
+        assert_eq!((w.seq, w.data.as_slice()), (before + 1, &[1u8, 2, 3][..]));
+        // An unknown submodule is answered as before and not stored.
+        assert_eq!(
+            write_record_status(&mut cm, 9, 1, 1, &[4], now),
+            [0, 0, 0, 0]
+        );
+        assert!(cm.written_records().get(9, 1, 1).is_none());
+        assert_eq!(cm.written_records().last_seq(), before + 1);
+    }
+
+    #[cfg(feature = "fsim")]
+    #[test]
+    fn unknown_index_read_returns_the_stored_record() {
+        let now = Instant::now();
+        let mut cm = cm_with_pdev_in_data(now);
+        write_record_status(&mut cm, 0, 1, 1, &[7, 8, 9], now);
+        let mut read = |index: u16, seq: u32| {
+            let read = rpc_request(
+                &golden_alarm("im0_read_req")[RPC_OFF..],
+                &synthetic_read_req(golden_ar(), 0, 1, index),
+                seq,
+            );
+            let out = cm.handle_datagram(&read, cpu(), now).unwrap();
+            NdrResponse::parse(&out.send[0].bytes[RpcHeader::LEN..], Drep::BIG)
+                .map(|(n, res)| (n.status, res.to_vec()))
+                .unwrap()
+        };
+        let (status, res) = read(1, 0x310);
+        assert!(PnioStatus(status).is_ok());
+        assert_eq!(&res[64..], &[7, 8, 9]);
+        let (status, _) = read(2, 0x311);
+        assert!(!PnioStatus(status).is_ok(), "another index is refused");
     }
 
     /// Golden guard: with a `Pdev` installed the 1515's Connect-phase MultipleWrite

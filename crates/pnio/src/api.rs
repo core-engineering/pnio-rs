@@ -239,6 +239,10 @@ pub struct IoDevice {
     inputs: Vec<Mutex<Vec<u8>>>,
     thread: Mutex<Option<JoinHandle<Result<(), DeviceError>>>>,
     params: Arc<Mutex<Option<ArParams>>>,
+    /// Mirror of the records written to indices `pnio` does not interpret; unlike
+    /// `params` it is kept when an AR ends.
+    #[cfg(feature = "fsim")]
+    written: Arc<Mutex<crate::cm::WrittenRecords>>,
     /// The device's diagnosis interface (command queue, active set, alarm counters) —
     /// see [`Device::diag_shared`]. Taken before the acyclic thread takes ownership of
     /// `Device`, so it stays readable/writable from the application thread for the
@@ -355,6 +359,8 @@ impl IoDevice {
             state: Mutex::new((ArState::Idle, None)),
         });
         let params: Arc<Mutex<Option<ArParams>>> = Arc::new(Mutex::new(None));
+        #[cfg(feature = "fsim")]
+        let written: Arc<Mutex<crate::cm::WrittenRecords>> = Arc::default();
         {
             let shared = shared.clone();
             dev.on_state_change(move |st, why| {
@@ -374,6 +380,8 @@ impl IoDevice {
         let thread = {
             let stop = stop.clone();
             let params = params.clone();
+            #[cfg(feature = "fsim")]
+            let written = written.clone();
             std::thread::Builder::new()
                 .name("pnio-acyclic".into())
                 .spawn(move || {
@@ -388,7 +396,15 @@ impl IoDevice {
                     // watchdog — this is the only place that runs: `IoDevice::stop`/`Drop`
                     // set `stop` and join this thread, but never call `shutdown` themselves.
                     let mut last = None;
+                    #[cfg(feature = "fsim")]
+                    let mut last_written = 0;
                     let r = dev.run_with(&stop, |d| {
+                        #[cfg(feature = "fsim")]
+                        if d.written_records().last_seq() != last_written {
+                            last_written = d.written_records().last_seq();
+                            *written.lock().unwrap_or_else(|e| e.into_inner()) =
+                                d.written_records().clone();
+                        }
                         let p = d.ar_params();
                         if p != last {
                             *params.lock().unwrap_or_else(|e| e.into_inner()) = p.clone();
@@ -412,6 +428,8 @@ impl IoDevice {
             inputs,
             thread: Mutex::new(Some(thread)),
             params,
+            #[cfg(feature = "fsim")]
+            written,
             diag,
             device,
         })
@@ -536,6 +554,16 @@ impl IoDevice {
             .as_ref()
             .map(|p| p.module_diff.clone())
             .unwrap_or_default()
+    }
+    /// The last record the controller wrote to `index` of the first submodule of `slot`
+    /// (subslot 1), when `pnio` does not interpret that index. Kept across ARs.
+    #[cfg(feature = "fsim")]
+    pub fn written_record(&self, slot: Slot, index: u16) -> Option<crate::cm::WrittenRecord> {
+        self.written
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(slot.0, 1, index)
+            .cloned()
     }
     /// The image's current [`Validity`] (data status / freshness of the last cycle).
     pub fn validity(&self) -> Validity {

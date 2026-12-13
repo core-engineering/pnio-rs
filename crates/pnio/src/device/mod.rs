@@ -519,6 +519,12 @@ impl<E: EthTransport, R: RpcTransport> Device<E, R> {
             .unwrap_or_default()
     }
 
+    /// The records the controller wrote to indices `pnio` does not interpret.
+    #[cfg(feature = "fsim")]
+    pub fn written_records(&self) -> &crate::cm::WrittenRecords {
+        self.cm.written_records()
+    }
+
     /// Registers a callback invoked once per AR state-change notification produced by
     /// `Cm` (used by the example for logging).
     pub fn on_state_change(
