@@ -273,9 +273,10 @@ with `F_WD_Time_2`).
   reported by the existing validity information, maps to "no host data".
   The controller's own provider status is not available to applications
   today and is not used; this limit goes in the study note. The device's
-  provider status stays good while fail-safe values are sent. After a
-  connection loss the driver restarts in state 20 and checks the
-  F-parameters again (7.2.4).
+  provider status stays good while fail-safe values are sent. The driver
+  restarts in state 20 and checks the F-parameters again (7.2.4) each
+  time a new F-parameter record is written, which every connection
+  set-up does; a mere gap in valid host data does not restart it.
 - **F-parameter record.** It arrives in the parameter phase. The handler
   runs synchronously before the write response is sent, so the
   parameters are known before the controller ends parameterisation. The

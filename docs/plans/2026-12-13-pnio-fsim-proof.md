@@ -27,6 +27,14 @@
 - **Checked against the standard or an independent GSDML:** CRC tables, CRC0 `0xDBF9`, F-parameter record layout and `F_Par_CRC` (50167 for the record `08 40 00 01 00 01 00 C8`), structure CRC version 1 (41297 and 1211).
 - **Self-consistent only:** the three CRC2 reference values. They come from an independent script written from Figure 22; no external vector exists. They guard against regressions. The bench is the proof.
 
+## Changes decided during execution
+
+- `activate_FV` follows Table 13 strictly (no `FV_activated`).
+- Only a new record restarts the driver; a validity blip does not.
+- The CRC fault corrupts an acknowledgment the host has not read yet.
+- Reserved bits of the two flag octets are ignored by the parameter check.
+- Test names and counts in Tasks 3 and 6 grew accordingly (see the code).
+
 ## Review Focus
 
 1. Host octets all zero, or no connection: the driver must not treat them as a PDU nor start its timer (Task 3, `all_zero_host_pdu_is_ignored`).
@@ -231,7 +239,7 @@ impl Driver {
 - *AwaitFirst* (states 20-22): device PDU is all zeros. T22 fires on a message with `Toggle_h` = 1: reset if `R_cons_nr` is set, else initial value. CRC2 good: T23. CRC2 bad: T33.
 - *Running* (states 23-25): a message with a changed `Toggle_h` steps the monitoring number (reset if `R_cons_nr`), then CRC2 is checked: good T26, bad T34. Unchanged toggle with good CRC2: T27 (no timer restart). `F_WD_Time` elapsed without an accepted toggle change: T35. `Use_TO2` is ignored (T36 not built).
 - *Fault* (states 26-28): only a message with a changed toggle is processed (T29); CRC2 is checked only if `R_cons_nr` is 0; T30 when CRC2 is good and `ok_nr_cycles` >= 2, else T31. `F_WD_Time` elapsed: T32.
-- *Fail-safe values.* `FV_activated` is set, and `process_outputs` is false, until `ok_nr_cycles` reaches 4 (T26), and whenever `activate_FV` is set by the host. Process inputs are always sent (Table 13 "use PVi"), except under `device_fault`.
+- *Fail-safe values.* `FV_activated` is set, and `process_outputs` is false, until `ok_nr_cycles` reaches 4 (T26). `activate_FV` from the host forces fail-safe outputs (`process_outputs` false) without setting `FV_activated` (Table 13, T26 and T27). Process inputs are always sent (Table 13 "use PVi"), except under `device_fault`.
 - *`device_fault` argument.* Sets `Device_Fault`, sends inputs as zeros, sets `FV_activated`. Cleared when the argument returns to false.
 - *Fault bits.* `CE_CRC` and `WD_timeout` follow the counters of T31 to T35 (set for one to two acknowledgments).
 - *Unusable parameters.* `params` is `Err`: if `par_crc_if_valid` is `None`, state `Silent`, PDU all zeros forever. Otherwise run the state machine with that seed, `wd_time` 1 s, and `device_fault` forced.
@@ -481,9 +489,9 @@ impl<'a> DevicePort<'a> { pub fn new(dev: &'a IoDevice, slot: Slot) -> Self }
 
 Behaviour of `FSim::poll`:
 
-- No record yet: send all zeros. A record whose `seq` differs from the last one seen, or the host going from `None` back to `Some` after at least one `None`: build a new `Driver` (`check(record, dest_add)`; seed `Some(record[8..10])` when the error `has_valid_crc()`), emit `Event::Parameters`.
+- No record yet: send all zeros. A record whose `seq` differs from the last one seen: build a new `Driver` (`check(record, dest_add)`; seed `Some(record[8..10])` when the error `has_valid_crc()`), emit `Event::Parameters`. A poll without valid host data is "no message": the driver is stepped with `None`, its timer keeps running, and it is not restarted (every Connect rewrites the record, which restarts it).
 - Fault times count from the first moment the driver reports `process_outputs` true (the run start). Before that, no fault is applied.
-- `CorruptCrc` at `at`: from that moment until the driver next accepts a toggle change, the last CRC2 octet sent is inverted. `Silent`: for `duration` (default twice `F_WD_Time`), the port keeps receiving the last PDU sent before the fault and the driver is not stepped. `DeviceFault`: `device_fault` true for `duration` (default 5 s).
+- `CorruptCrc` at `at`: armed at that moment; the last CRC2 octet is inverted on the next acknowledgment that answers a new host message and on its repeats, until the following new host message. `Silent`: for `duration` (default twice `F_WD_Time`), the port keeps receiving the last PDU sent before the fault and the driver is not stepped. `DeviceFault`: `device_fault` true for `duration` (default 5 s).
 - `fail_safe_time` accumulates time during which the driver reports `process_outputs` false after the run start.
 
 `DevicePort`: `host` is `None` unless `dev.ready()` and the output snapshot of the slot is valid (provider running, data-hold not expired, as the validity structure reports); `record` reads `written_record(slot, F_RECORD_INDEX)`; `send` writes the 8 booleans and the trailer as one `Dint` (big-endian of the 4 trailer octets) through `with_inputs`. Errors of the device API in `send` are logged once per state change, not per cycle.
