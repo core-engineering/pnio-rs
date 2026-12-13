@@ -265,6 +265,24 @@ pub fn render(cfg: &DeviceConfig, meta: &GsdmlMeta) -> String {
             .iter()
             .find(|s| s.slot == slots[0])
             .expect("declared slot");
+        #[cfg(feature = "fsim")]
+        if cfg.is_f_slot(s.slot) {
+            let _ = write!(
+                x,
+                r#"        <ModuleItem ID="M{n}" ModuleIdentNumber="0x{ident:08X}">
+          <ModuleInfo>
+            <Name TextId="M{n}_Name"/>
+            <InfoText TextId="M{n}_Info"/>
+{identity}
+          </ModuleInfo>
+          <VirtualSubmoduleList>
+"#
+            );
+            texts.push((format!("M{n}_Name"), escape(&s.name)));
+            x.push_str(&crate::fsim::desc::f_input_submodule_xml(n, &mut texts));
+            x.push_str("          </VirtualSubmoduleList>\n        </ModuleItem>\n");
+            continue;
+        }
         let _ = write!(
             x,
             r#"        <ModuleItem ID="M{n}" ModuleIdentNumber="0x{ident:08X}">
@@ -676,5 +694,99 @@ mod tests {
                 .attribute("DataType"),
             Some("Integer32")
         );
+    }
+}
+
+#[cfg(all(test, feature = "fsim"))]
+mod fsim_tests {
+    use super::*;
+    use crate::config::{DeviceConfig, Slot};
+    use crate::data::FieldType::Real;
+
+    fn meta() -> GsdmlMeta {
+        GsdmlMeta {
+            vendor_name: "Core Engineering".into(),
+            product_family: "pnio".into(),
+            info_text: "pnio F simulator".into(),
+            date: (2026, 12, 13),
+        }
+    }
+
+    fn with_f() -> DeviceConfig {
+        DeviceConfig::builder("pnio-dev")
+            .input(Slot(1), &[Real; 4])
+            .f_input_simulator(Slot(2))
+            .build()
+            .unwrap()
+    }
+
+    fn module<'a>(doc: &'a roxmltree::Document, id: &str) -> roxmltree::Node<'a, 'a> {
+        doc.descendants()
+            .find(|n| n.has_tag_name("ModuleItem") && n.attribute("ID") == Some(id))
+            .unwrap()
+    }
+
+    #[test]
+    fn f_slot_renders_the_f_description() {
+        let xml = render(&with_f(), &meta());
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let m = module(&doc, "M2");
+        let sm = m
+            .descendants()
+            .find(|n| n.has_tag_name("VirtualSubmoduleItem"))
+            .unwrap();
+        assert_eq!(sm.attribute("PROFIsafeSupported"), Some("true"));
+        let io = sm.children().find(|n| n.has_tag_name("IOData")).unwrap();
+        assert_eq!(io.attribute("F_IO_StructureDescVersion"), Some("1"));
+        assert_eq!(io.attribute("F_IO_StructureDescCRC"), Some("23402"));
+        let recs: Vec<_> = sm
+            .descendants()
+            .filter(|n| n.has_tag_name("F_ParameterRecordDataItem"))
+            .collect();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].attribute("Index"), Some("1"));
+        assert_eq!(recs[0].attribute("F_ParamDescCRC"), Some("49717"));
+        let par = recs[0]
+            .children()
+            .find(|n| n.has_tag_name("F_Par_CRC"))
+            .unwrap();
+        assert_eq!(par.attribute("DefaultValue"), Some("48021"));
+        let dir = |tag: &str| io.children().find(|n| n.has_tag_name(tag)).unwrap();
+        let items = |tag: &str| -> Vec<String> {
+            dir(tag)
+                .children()
+                .filter(|n| n.has_tag_name("DataItem"))
+                .map(|n| n.attribute("DataType").unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(items("Input"), ["Unsigned8", "F_MessageTrailer4Byte"]);
+        assert_eq!(items("Output"), ["F_MessageTrailer4Byte"]);
+        let bits = dir("Input")
+            .descendants()
+            .filter(|n| n.has_tag_name("BitDataItem"))
+            .count();
+        assert_eq!(bits, 8);
+        assert!(xml.contains(
+            "Value=\"SIMULATOR - NOT A SAFETY DEVICE. Slot 2: 8 simulated F input channels\""
+        ));
+    }
+
+    #[test]
+    fn ordinary_slots_render_the_same_next_to_an_f_slot() {
+        let plain = DeviceConfig::builder("pnio-dev")
+            .input(Slot(1), &[Real; 4])
+            .input(Slot(3), &[Real; 2])
+            .build()
+            .unwrap();
+        let (a, b) = (render(&with_f(), &meta()), render(&plain, &meta()));
+        let (da, db) = (
+            roxmltree::Document::parse(&a).unwrap(),
+            roxmltree::Document::parse(&b).unwrap(),
+        );
+        let text = |xml: &str, d: &roxmltree::Document| {
+            let r = module(d, "M1").range();
+            xml[r].to_string()
+        };
+        assert_eq!(text(&a, &da), text(&b, &db));
     }
 }

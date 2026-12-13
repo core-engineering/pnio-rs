@@ -143,6 +143,10 @@ pub enum ConfigError {
         /// The slot whose fields differ from `first`'s.
         second: u16,
     },
+    /// More than one F slot was declared (the simulated F-device has one).
+    #[cfg(feature = "fsim")]
+    #[error("more than one F slot declared; the simulator has one")]
+    TooManyFSlots,
 }
 
 /// Lay out `fields` per the declaration-order rule: `Bool`s pack 8 per byte
@@ -211,6 +215,8 @@ pub struct DeviceConfig {
     submodules: Vec<SubmoduleSpec>,
     derived: Vec<Derived>, // parallel to `submodules`
     module_idents: std::collections::BTreeMap<Slot, u32>,
+    #[cfg(feature = "fsim")]
+    f_slots: Vec<Slot>,
     im0: Im0,
 }
 
@@ -227,6 +233,8 @@ pub struct DeviceConfigBuilder {
     min_device_interval: u16,
     submodules: Vec<SubmoduleSpec>,
     module_idents: std::collections::BTreeMap<Slot, u32>,
+    #[cfg(feature = "fsim")]
+    f_slots: Vec<Slot>,
     /// `None` until [`DeviceConfigBuilder::im0`] is called: `build()` then derives
     /// `order_id` from `station_type` (spec §5.4) instead of taking
     /// [`Im0::default`]'s placeholder.
@@ -246,6 +254,8 @@ impl DeviceConfig {
             min_device_interval: 32,
             submodules: Vec::new(),
             module_idents: std::collections::BTreeMap::new(),
+            #[cfg(feature = "fsim")]
+            f_slots: Vec::new(),
             im0: None,
         }
     }
@@ -275,6 +285,11 @@ impl DeviceConfig {
     /// Every declared submodule, sorted by slot.
     pub fn submodules(&self) -> &[SubmoduleSpec] {
         &self.submodules
+    }
+    /// Whether `slot` is the simulated F slot.
+    #[cfg(feature = "fsim")]
+    pub fn is_f_slot(&self, slot: Slot) -> bool {
+        self.f_slots.contains(&slot)
     }
     /// The device's I&M0 identity.
     pub fn im0(&self) -> &Im0 {
@@ -522,6 +537,19 @@ impl DeviceConfigBuilder {
         self
     }
 
+    /// Declares the simulated F input submodule at `slot` (SIMULATOR - NOT A SAFETY
+    /// DEVICE): 8 `Bool` inputs and one `Dint` (the F message trailer) in, one
+    /// `Dint` out, with module ident [`crate::fsim::desc::F_INPUT_MODULE_IDENT`].
+    /// [`DeviceConfigBuilder::build`] rejects a second F slot.
+    #[cfg(feature = "fsim")]
+    pub fn f_input_simulator(mut self, slot: Slot) -> Self {
+        let mut inputs = [FieldType::Bool; 9];
+        inputs[8] = FieldType::Dint;
+        self.f_slots.push(slot);
+        self.submodule(slot, "F-DI 8 simulator", &inputs, &[FieldType::Dint])
+            .module_ident(slot, crate::fsim::desc::F_INPUT_MODULE_IDENT)
+    }
+
     /// Validates the declaration and derives the per-submodule field tables. Runs, in
     /// order: the station-name rule, `min_device_interval`, `vendor_id != 0`, at
     /// least one submodule, then per submodule (in ascending slot order) slot != 0,
@@ -545,6 +573,10 @@ impl DeviceConfigBuilder {
         im0.validate()?;
         if self.submodules.is_empty() {
             return Err(ConfigError::NoSubmodule);
+        }
+        #[cfg(feature = "fsim")]
+        if self.f_slots.len() > 1 {
+            return Err(ConfigError::TooManyFSlots);
         }
         let mut submodules = self.submodules;
         submodules.sort_by_key(|s| s.slot);
@@ -604,6 +636,8 @@ impl DeviceConfigBuilder {
             submodules,
             derived,
             module_idents: self.module_idents,
+            #[cfg(feature = "fsim")]
+            f_slots: self.f_slots,
             im0,
         })
     }
@@ -1249,5 +1283,34 @@ mod order_id_fallback_tests {
         assert_eq!(order_id_from_station_type("éèà"), Im0::default().order_id);
         assert_eq!(order_id_from_station_type("Foo"), "Foo");
         assert_eq!(order_id_from_station_type(&"x".repeat(30)), "x".repeat(20));
+    }
+}
+
+#[cfg(all(test, feature = "fsim"))]
+mod fsim_tests {
+    use super::*;
+    use crate::fsim::desc::F_INPUT_MODULE_IDENT;
+
+    #[test]
+    fn f_slot_is_five_octets_in_and_four_out() {
+        let cfg = DeviceConfig::builder("pnio-dev")
+            .f_input_simulator(Slot(1))
+            .build()
+            .unwrap();
+        assert_eq!(cfg.input_len(Slot(1)), Some(5));
+        assert_eq!(cfg.output_len(Slot(1)), Some(4));
+        assert_eq!(cfg.module_ident(Slot(1)), Some(F_INPUT_MODULE_IDENT));
+        assert!(cfg.is_f_slot(Slot(1)));
+        assert!(!cfg.is_f_slot(Slot(2)));
+    }
+
+    #[test]
+    fn two_f_slots_are_rejected() {
+        let err = DeviceConfig::builder("pnio-dev")
+            .f_input_simulator(Slot(1))
+            .f_input_simulator(Slot(2))
+            .build()
+            .unwrap_err();
+        assert_eq!(err, ConfigError::TooManyFSlots);
     }
 }

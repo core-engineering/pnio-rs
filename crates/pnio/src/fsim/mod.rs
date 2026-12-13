@@ -4,6 +4,7 @@
 //! semantic-versioning promise of the crate.
 
 pub mod crc;
+pub mod desc;
 pub mod driver;
 pub mod params;
 #[cfg(test)]
