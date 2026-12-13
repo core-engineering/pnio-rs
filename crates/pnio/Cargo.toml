@@ -21,6 +21,8 @@ thiserror = "2"
 default = ["capture"]
 # pcap/pcapng replay harness (`pnio::capture`); off = no `pcap-file` dependency.
 capture = ["dep:pcap-file"]
+# Experimental simulated F-device (`pnio::fsim`): test tool only, SIMULATOR - NOT A SAFETY DEVICE.
+fsim = []
 
 [dev-dependencies]
 clap = { version = "4", features = ["derive"] }

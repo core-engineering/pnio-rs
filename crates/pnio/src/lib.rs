@@ -61,6 +61,8 @@ pub mod device;
 pub mod diag;
 #[doc(hidden)]
 pub mod eth;
+#[cfg(feature = "fsim")]
+pub mod fsim;
 pub mod gsdml;
 pub mod im;
 #[doc(hidden)]
