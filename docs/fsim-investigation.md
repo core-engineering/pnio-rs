@@ -139,9 +139,8 @@ proof".
 
 ## 6. Publication
 
-The branch `feat/fsim-proof` is local. Whether and where it is published is the owner's
-decision, to be taken with the conditions of the PROFIsafe Policy (PI, V1.8.2, January 2025,
-order no. 2.282) in hand:
+Conditions read in the PROFIsafe Policy (PI, V1.8.2, January 2025,
+order no. 2.282):
 
 - the right to implement is granted free of charge together with PROFIBUS, PROFINET or
   IO-Link (section 4);
@@ -150,4 +149,6 @@ order no. 2.282) in hand:
   products (sections 5 and 6);
 - the policy says nothing about simulators, test tools or open source.
 
-Decision: **pending**.
+Decision of the owner (2026-12-13): the branch `feat/fsim-proof` is **published as a branch
+and not merged** for now. The code claims no PROFIsafe conformance, carries no PI logo and
+states everywhere that it is a simulator and not a safety device.
