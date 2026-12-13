@@ -1,8 +1,10 @@
 //! Runtime of the simulated F-device (SIMULATOR - NOT A SAFETY DEVICE).
 //!
 //! [`FSim`] ties the F-parameter record, the host data and the device data of
-//! one F slot to a [`Driver`], rebuilds the driver when the parameters or the
-//! host change, and injects the faults of a [`Schedule`]. [`FPort`] is the
+//! one F slot to a [`Driver`], builds a new driver for each new F-parameter
+//! record (every connection writes one), and injects the faults of a
+//! [`Schedule`]. A poll without valid host data is no message for the
+//! driver: its watchdog keeps running, nothing restarts. [`FPort`] is the
 //! I/O seam: [`DevicePort`] on a running [`IoDevice`], a fake one in tests.
 
 use std::time::Duration;
@@ -57,11 +59,12 @@ pub enum Event {
 #[derive(Debug, Clone, Copy)]
 enum Phase {
     Pending,
-    /// Active; `until` is the end time of a timed fault, `corrupted` whether
-    /// a corrupted acknowledgment has been sent (CorruptCrc).
+    /// Active; `until` is the end time of a timed fault (`None`: no timed
+    /// end). `corrupting` (CorruptCrc): the acknowledgments sent are
+    /// corrupted; before that the fault is only armed.
     Active {
         until: Option<Duration>,
-        corrupted: bool,
+        corrupting: bool,
     },
     Done,
 }
@@ -78,10 +81,6 @@ pub struct FSim<P: FPort> {
     record_seq: Option<u64>,
     /// The record in use.
     record: Vec<u8>,
-    /// The driver in use has received host data.
-    host_seen: bool,
-    /// No host data since the driver last received some.
-    host_gap: bool,
     /// Device PDU written by the driver.
     pdu: Vec<u8>,
     /// Device PDU last sent (`pdu`, corrupted or frozen by a fault).
@@ -110,8 +109,6 @@ impl<P: FPort> FSim<P> {
             past: Counters::default(),
             record_seq: None,
             record: Vec::new(),
-            host_seen: false,
-            host_gap: false,
             pdu: vec![0; IN_LEN + TRAILER_LEN],
             sent: vec![0; IN_LEN + TRAILER_LEN],
             state: State::Silent,
@@ -134,7 +131,7 @@ impl<P: FPort> FSim<P> {
         self.last_poll = Some(now);
 
         let host = self.port.host();
-        self.update_parameters(host.is_some(), &mut events);
+        self.update_parameters(&mut events);
         self.update_timed_faults(now, &mut events);
 
         if !self.active(FaultKind::Silent) {
@@ -184,26 +181,14 @@ impl<P: FPort> FSim<P> {
         self.run_start
     }
 
-    /// Restarts the driver on a new record, or when the host comes back
-    /// after an absence.
-    fn update_parameters(&mut self, host_present: bool, events: &mut Vec<Event>) {
-        let mut new_record = false;
-        if let Some((seq, data)) = self.port.record() {
-            if self.record_seq != Some(seq) {
+    /// Builds a new driver when a record with a new `seq` was written.
+    fn update_parameters(&mut self, events: &mut Vec<Event>) {
+        match self.port.record() {
+            Some((seq, data)) if self.record_seq != Some(seq) => {
                 self.record_seq = Some(seq);
                 self.record = data;
-                new_record = true;
             }
-        }
-        let host_back = host_present && self.host_gap;
-        if host_present {
-            self.host_seen = true;
-            self.host_gap = false;
-        } else if self.host_seen {
-            self.host_gap = true;
-        }
-        if !new_record && !(host_back && self.record_seq.is_some()) {
-            return;
+            _ => return,
         }
         let record = &self.record;
         let params = check(record, self.dest_add);
@@ -221,8 +206,6 @@ impl<P: FPort> FSim<P> {
             self.past.crc_errors += c.crc_errors;
             self.past.wd_timeouts += c.wd_timeouts;
         }
-        self.host_seen = host_present;
-        self.host_gap = false;
         events.push(Event::Parameters(params));
     }
 
@@ -237,17 +220,19 @@ impl<P: FPort> FSim<P> {
             .and_then(Driver::wd_time)
             .unwrap_or(Duration::from_secs(1));
         for (fault, phase) in &mut self.faults {
-            if matches!(phase, Phase::Pending) && now >= start + fault.at {
+            // A start or end past the range of `Duration` never comes.
+            let due = start.checked_add(fault.at).is_some_and(|at| now >= at);
+            if matches!(phase, Phase::Pending) && due {
                 let until = match fault.kind {
                     FaultKind::CorruptCrc => None,
-                    FaultKind::Silent => Some(now + fault.duration.unwrap_or(2 * wd_time)),
+                    FaultKind::Silent => now.checked_add(fault.duration.unwrap_or(2 * wd_time)),
                     FaultKind::DeviceFault => {
-                        Some(now + fault.duration.unwrap_or(DEFAULT_DEVICE_FAULT))
+                        now.checked_add(fault.duration.unwrap_or(DEFAULT_DEVICE_FAULT))
                     }
                 };
                 *phase = Phase::Active {
                     until,
-                    corrupted: false,
+                    corrupting: false,
                 };
                 events.push(Event::FaultStart(fault.kind));
             }
@@ -269,8 +254,12 @@ impl<P: FPort> FSim<P> {
             .any(|(f, p)| f.kind == kind && matches!(p, Phase::Active { .. }))
     }
 
-    /// Steps the driver and prepares `sent`, corrupted while a CorruptCrc
-    /// fault is active.
+    /// Steps the driver and prepares `sent`.
+    ///
+    /// An armed CorruptCrc fault starts corrupting at the first step in which
+    /// the driver accepts a new host message, so the corrupted acknowledgment
+    /// is one the host has not read yet; it ends at the next new message,
+    /// whose acknowledgment goes out clean.
     fn step(&mut self, host: Option<&[u8]>, now: Duration, channels: u8, events: &mut Vec<Event>) {
         let device_fault = self.active(FaultKind::DeviceFault);
         let (state, status, process_outputs, new_message) = match self.driver.as_mut() {
@@ -299,15 +288,15 @@ impl<P: FPort> FSim<P> {
         self.sent.copy_from_slice(&self.pdu);
         let mut corrupt = false;
         for (fault, phase) in &mut self.faults {
-            if let Phase::Active { corrupted, .. } = phase {
+            if let Phase::Active { corrupting, .. } = phase {
                 if fault.kind != FaultKind::CorruptCrc {
                     continue;
                 }
-                if *corrupted && new_message {
+                if *corrupting && new_message {
                     *phase = Phase::Done;
                     events.push(Event::FaultEnd(FaultKind::CorruptCrc));
-                } else if self.sent.iter().any(|&o| o != 0) {
-                    *corrupted = true;
+                } else if *corrupting || new_message {
+                    *corrupting = true;
                     corrupt = true;
                 }
             }
@@ -421,19 +410,31 @@ mod tests {
         accepted: Vec<u8>,
         /// Acknowledgments the host rejected (CRC2 mismatch).
         rejected: Vec<Vec<u8>>,
+        /// Polls between an accepted acknowledgment and the next host
+        /// message (0: the next message is offered at once).
+        reply_delay: u64,
+        /// Polls left before the next host message is offered.
+        wait: Option<u64>,
     }
 
     impl Bench {
         /// A new host after `RESETxH`, as after an F-host restart.
         fn restart_host(&mut self) {
             self.host = TestHost::new(params(), 0);
+            self.reset_host();
+        }
+
+        /// `RESETxH` of the running host, next message offered at once.
+        fn reset_host(&mut self) {
             self.host.reset();
+            self.wait = None;
             self.next = self.host.pdu(self.control_extra);
         }
 
         /// Table 11 T14 after a rejected acknowledgment.
         fn restart_after_fault(&mut self) {
             self.host.restart_after_fault();
+            self.wait = None;
             self.next = self.host.pdu(self.control_extra);
         }
     }
@@ -452,6 +453,8 @@ mod tests {
                 sent: Vec::new(),
                 accepted: Vec::new(),
                 rejected: Vec::new(),
+                reply_delay: 0,
+                wait: None,
             };
             bench.restart_host();
             FakePort(Rc::new(RefCell::new(bench)))
@@ -460,7 +463,16 @@ mod tests {
 
     impl FPort for FakePort {
         fn host(&mut self) -> Option<Vec<u8>> {
-            let b = self.0.borrow();
+            let mut b = self.0.borrow_mut();
+            match b.wait {
+                Some(0) => {
+                    b.wait = None;
+                    let extra = b.control_extra;
+                    b.next = b.host.pdu(extra);
+                }
+                Some(n) => b.wait = Some(n - 1),
+                None => {}
+            }
             b.online.then(|| b.next.clone())
         }
 
@@ -480,8 +492,12 @@ mod tests {
             match b.host.accept(pdu, 1) {
                 Ok(st) => {
                     b.accepted.push(st);
-                    let extra = b.control_extra;
-                    b.next = b.host.pdu(extra);
+                    if b.reply_delay == 0 {
+                        let extra = b.control_extra;
+                        b.next = b.host.pdu(extra);
+                    } else {
+                        b.wait = Some(b.reply_delay - 1);
+                    }
                 }
                 Err(()) => b.rejected.push(pdu.to_vec()),
             }
@@ -564,23 +580,77 @@ mod tests {
     }
 
     #[test]
-    fn host_loss_and_return_restarts_the_driver() {
+    fn host_blip_does_not_restart_the_driver() {
         let (mut sim, port) = sim(1, &[], 0);
         run(&mut sim, 0, 50);
         port.0.borrow_mut().online = false;
+        let mut events = Vec::new();
+        for t in 50..100 {
+            if t == 55 {
+                port.0.borrow_mut().online = true;
+            }
+            events.extend(sim.poll(ms(t), CHANNELS));
+            assert_eq!(sim.status() & status::WD_TIMEOUT, 0, "poll {t}");
+        }
+        assert_eq!(events, []);
+        assert_eq!(sim.state(), State::Running);
+        assert_eq!(sim.status() & status::FV_ACTIVATED, 0);
+        assert_eq!(sim.counters().wd_timeouts, 0);
+        assert!(port.0.borrow().rejected.is_empty());
+    }
+
+    #[test]
+    fn host_loss_past_wd_time_faults_then_recovers_without_restart() {
+        let (mut sim, port) = sim(1, &[], 0);
+        let mut events = run(&mut sim, 0, 50);
+        port.0.borrow_mut().online = false;
         let lost = run(&mut sim, 50, 250);
-        assert_eq!(parameter_events(&lost), 0);
         assert_eq!(times_of(&lost, &Event::State(State::Fault)), [199]);
-        port.0.borrow_mut().online = true;
-        port.0.borrow_mut().restart_host();
-        let back = run(&mut sim, 250, 300);
-        assert_eq!(times_of(&back, &Event::Parameters(Ok(params()))), [250]);
-        assert_eq!(parameter_events(&back), 1);
-        // Counters run on across the restart.
+        assert_ne!(sim.status() & status::WD_TIMEOUT, 0);
+        events.extend(lost);
+        {
+            let mut b = port.0.borrow_mut();
+            b.online = true;
+            b.reset_host();
+        }
+        events.extend(run(&mut sim, 250, 350));
+        assert_eq!(parameter_events(&events), 1);
         assert_eq!(sim.counters().wd_timeouts, 1);
         assert_eq!(sim.state(), State::Running);
         assert_eq!(sim.status() & status::FV_ACTIVATED, 0);
         assert!(port.0.borrow().rejected.is_empty());
+    }
+
+    #[test]
+    fn reconnect_with_new_record_restarts_once() {
+        let (mut sim, port) = sim(1, &[], 0);
+        run(&mut sim, 0, 50);
+        let before = sim.counters();
+        port.0.borrow_mut().online = false;
+        let mut events = run(&mut sim, 50, 55);
+        port.0.borrow_mut().record = Some((2, record()));
+        events.extend(run(&mut sim, 55, 60));
+        let accepted = {
+            let mut b = port.0.borrow_mut();
+            b.online = true;
+            b.restart_host();
+            b.accepted.len()
+        };
+        events.extend(run(&mut sim, 60, 120));
+        assert_eq!(times_of(&events, &Event::Parameters(Ok(params()))), [55]);
+        assert_eq!(parameter_events(&events), 1);
+        assert_eq!(times_of(&events, &Event::State(State::AwaitFirst)), [55]);
+        assert_eq!(sim.state(), State::Running);
+        assert_eq!(sim.status() & status::FV_ACTIVATED, 0);
+        let b = port.0.borrow();
+        let fv: Vec<bool> = b.accepted[accepted..accepted + 4]
+            .iter()
+            .map(|st| st & status::FV_ACTIVATED != 0)
+            .collect();
+        assert_eq!(fv, [true, true, true, false]);
+        // Counters run on across the restart.
+        let new_acks = (b.accepted.len() - accepted) as u64;
+        assert_eq!(sim.counters().acks, before.acks + new_acks);
     }
 
     #[test]
@@ -635,6 +705,75 @@ mod tests {
         assert_eq!(sim.state(), State::Running);
         assert_eq!(sim.status() & status::FV_ACTIVATED, 0);
         assert_eq!(sim.counters().crc_errors, 0);
+    }
+
+    #[test]
+    fn corrupt_crc_waits_for_an_acknowledgment_the_host_has_not_read() {
+        // The host answers each acknowledgment 20 polls later; the fault is
+        // armed inside such a gap, while the device repeats an
+        // acknowledgment the host has already read.
+        let (mut sim, port) = sim(1, &["crc@1.01"], 0);
+        port.0.borrow_mut().reply_delay = 20;
+        let mut events = Vec::new();
+        let mut accepted = Vec::new();
+        let mut t = 0;
+        while port.0.borrow().rejected.is_empty() {
+            assert!(t < 2000, "nothing rejected");
+            events.extend(sim.poll(ms(t), CHANNELS).into_iter().map(|e| (t, e)));
+            accepted.push(port.0.borrow().accepted.len());
+            t += 1;
+        }
+        let armed = times_of(&events, &Event::FaultStart(FaultKind::CorruptCrc));
+        assert_eq!(armed.len(), 1);
+        let a = armed[0] as usize;
+        let first_rejected = t as usize - 1;
+        assert!(
+            first_rejected > a,
+            "armed at {a}, rejected at {first_rejected}"
+        );
+        {
+            let b = port.0.borrow();
+            // Armed in a gap: nothing accepted and the repeat sent clean.
+            assert_eq!(accepted[a], accepted[a - 1]);
+            assert!(b.sent[a..first_rejected]
+                .iter()
+                .all(|p| *p == b.sent[a - 1]));
+        }
+        events.extend(run(&mut sim, t, t + 5));
+        let rejected = port.0.borrow().rejected.clone();
+        assert_eq!(rejected.len(), 6);
+        assert!(rejected.iter().all(|pdu| *pdu == rejected[0]));
+        port.0.borrow_mut().restart_after_fault();
+        events.extend(run(&mut sim, t + 5, t + 200));
+        assert_eq!(
+            times_of(&events, &Event::FaultEnd(FaultKind::CorruptCrc)),
+            [t + 5]
+        );
+        let b = port.0.borrow();
+        assert_eq!(b.rejected.len(), 6);
+        assert!(b.accepted.len() > accepted[t as usize - 1] + 5);
+        assert_eq!(sim.state(), State::Running);
+        assert_eq!(sim.status() & status::FV_ACTIVATED, 0);
+    }
+
+    #[test]
+    fn huge_fault_times_do_not_overflow() {
+        let (mut sim, _port) = sim(
+            1,
+            &[
+                "silent@18446744073709551615",
+                "device-fault@0:18446744073709551615",
+            ],
+            0,
+        );
+        let events = run(&mut sim, 0, 200);
+        assert_eq!(
+            times_of(&events, &Event::FaultStart(FaultKind::DeviceFault)).len(),
+            1
+        );
+        assert!(!events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::FaultStart(FaultKind::Silent) | Event::FaultEnd(_))));
     }
 
     #[test]

@@ -190,11 +190,14 @@ target/release/examples/fsim_bringup --interface eno2 --ip 172.16.2.10 --f-dest-
 
 `--pattern fixed:<hex octet>` holds the 8 channels, `walk` (the default) moves one set bit
 every second. Fault times are seconds from the run start, the first moment the simulator
-delivers process values: `crc@<s>` corrupts the acknowledgments until the next host message,
-`silent@<s>[:<s>]` freezes them (default twice `F_WD_Time`), `device-fault@<s>[:<s>]` reports a
-device fault (default 5 s; at least 1 s, shorter is refused because the status bit must span
-several monitoring numbers). At exit (SIGINT) the run logs its counters, the time spent with
-fail-safe values and `F exchange reached process values: yes|no`.
+delivers process values: `crc@<s>` corrupts the next acknowledgment (the first one that
+answers a new host message after `<s>`) and its repeats, until the following host message;
+`silent@<s>[:<s>]` freezes the acknowledgment (default twice `F_WD_Time`);
+`device-fault@<s>[:<s>]` reports a device fault (default 5 s; at least 1 s, shorter is refused
+because the status bit must span several monitoring numbers). A poll without valid host data
+is no message for the simulator: its watchdog runs on, and only a new F-parameter record
+(written at each connection) restarts it. At exit (SIGINT) the run logs its counters, the time
+spent with fail-safe values and `F exchange reached process values: yes|no`.
 
 Protocol subset: `F_CRC_Seed` = 0, 3-octet CRC2, `F_Passivation` = 0, `F_Block_ID` = 0,
 `F_Par_Version` = 1, no iParameters, no `F_WD_Time_2`. Any other F-parameter is a parameter

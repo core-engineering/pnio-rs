@@ -4,8 +4,9 @@
 //! nine decimals, `at` counted from the run start (the first moment the
 //! simulator delivers process values):
 //!
-//! - `crc@<at>`: the CRC2 of the acknowledgments sent is corrupted until the
-//!   simulator next receives a new host message (no duration);
+//! - `crc@<at>`: corrupts the CRC2 of the next acknowledgment, the first one
+//!   that answers a new host message after `at`, and of its repeats, until
+//!   the following host message (no duration);
 //! - `silent@<at>[:<duration>]`: the simulator stops answering for
 //!   `duration` (default twice `F_WD_Time`);
 //! - `device-fault@<at>[:<duration>]`: the simulated module reports a device
@@ -165,8 +166,32 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_one_second_device_fault() {
+        assert_eq!(
+            "device-fault@3:1".parse::<Fault>(),
+            Ok(Fault {
+                kind: FaultKind::DeviceFault,
+                at: Duration::from_secs(3),
+                duration: Some(Duration::from_secs(1))
+            })
+        );
+    }
+
+    #[test]
     fn rejects_malformed_faults() {
-        for s in ["crc", "crc@", "boom@3", "silent@-1", "silent@1:x"] {
+        for s in [
+            "crc",
+            "crc@",
+            "boom@3",
+            "silent@-1",
+            "silent@1:x",
+            "crc@1:2",
+            "silent@1:0",
+            "device-fault@1:0",
+            "device-fault@1:0.999",
+            "silent@1.",
+            "silent@1.0000000001",
+        ] {
             assert!(s.parse::<Fault>().is_err(), "{s} accepted");
         }
     }
