@@ -4,3 +4,4 @@
 //! semantic-versioning promise of the crate.
 
 pub mod crc;
+pub mod params;
