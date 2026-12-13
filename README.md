@@ -46,6 +46,8 @@ hardware‑in‑the‑loop: a 12 h 51 soak at 500 µs with 0 missed cycles, tick
 - **A small facade** (`api::IoDevice`): typed `BOOL`/`INT`/`WORD`/`DINT`/`REAL` reads and writes,
   per‑cycle‑consistent slot snapshots, freshness/validity of the controller's data.
 
+A bench test tool, the [simulated F-device](#simulated-f-device-experimental), sits behind the off-by-default feature `fsim`.
+
 ## Quick Start
 
 ```bash
@@ -161,6 +163,46 @@ application samples, controller‑side abort detected in 0.65 ms on device stop.
   an oversized request, and a fragmented Response to the device's own ApplicationReady call
   is dropped.
 - **Linux only**, single AR, development Vendor ID — **not PI‑certified**.
+
+## Simulated F-device (experimental)
+
+> ⚠️ **SIMULATOR - NOT A SAFETY DEVICE.** A test tool for a bench F-CPU, never a safety
+> component: not developed, assessed or certified for any safety integrity level. Never wire
+> it into a machine, never use its values for a safety function.
+
+The feature `fsim` (off by default) adds `pnio::fsim`: one simulated F input module with
+8 channels that holds the F exchange of IEC 61784-3-3 with an F-CPU, and injects three faults
+on demand (corrupted CRC2, silence, device fault). It is there to see what an F-CPU and its
+engineering tool do with a device built on `pnio`, and to provoke the passivations on a bench.
+A build without the feature is unchanged.
+
+Generate the GSDML, import it in TIA, place the module in slot 1 of the device (station name
+`pnio-fsim` unless `--station-name` says otherwise) and give it an F-destination address, then
+run the simulator with the same address:
+
+```bash
+cargo run --release -p pnio --features fsim --example fsim_bringup -- --write-gsdml .
+cargo build --release -p pnio --features fsim --example fsim_bringup
+sudo setcap cap_net_raw,cap_net_admin+eip target/release/examples/fsim_bringup
+target/release/examples/fsim_bringup --interface eno2 --ip 172.16.2.10 --f-dest-add 100 \
+    --inject crc@30 --inject silent@60 --inject device-fault@90:5
+```
+
+`--pattern fixed:<hex octet>` holds the 8 channels, `walk` (the default) moves one set bit
+every second. Fault times are seconds from the run start, the first moment the simulator
+delivers process values: `crc@<s>` corrupts the acknowledgments until the next host message,
+`silent@<s>[:<s>]` freezes them (default twice `F_WD_Time`), `device-fault@<s>[:<s>]` reports a
+device fault (default 5 s; at least 1 s, shorter is refused because the status bit must span
+several monitoring numbers). At exit (SIGINT) the run logs its counters, the time spent with
+fail-safe values and `F exchange reached process values: yes|no`.
+
+Protocol subset: `F_CRC_Seed` = 0, 3-octet CRC2, `F_Passivation` = 0, `F_Block_ID` = 0,
+`F_Par_Version` = 1, no iParameters, no `F_WD_Time_2`. Any other F-parameter is a parameter
+error: the simulator then answers with a device fault, or not at all when the record length
+or its `F_Par_CRC` is wrong, and never delivers process values. One F slot per device.
+
+`fsim` is **not part of the compatibility promise**: its API, its GSDML and its behaviour may
+change or disappear in any release.
 
 ## Architecture
 

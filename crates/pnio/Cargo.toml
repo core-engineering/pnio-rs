@@ -40,3 +40,8 @@ test = true
 [[example]]
 name = "latency_probe"
 test = true
+
+[[example]]
+name = "fsim_bringup"
+test = true
+required-features = ["fsim"]

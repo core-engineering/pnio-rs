@@ -557,3 +557,37 @@ Left out on purpose, still open:
   (`rpc::frag::MAX_FRAG_BODY`); `build_call_pdu` then logs a warning and sends it unfragmented.
 - **API number ignored in two lookups**: the duplicate detection of expected submodules and the
   IOCR object lookup match on (slot, subslot) only (single API today).
+
+## From the simulated F-device proof
+
+Feature `fsim`, SIMULATOR - NOT A SAFETY DEVICE. Design:
+`docs/design/2026-12-13-pnio-fsim-proof-design.md`. Unit-tested against a test host; the bench
+with a real F-CPU is still to come.
+
+Left out on purpose, still open:
+
+- **Expanded protocol**: `F_CRC_Seed` = 1, 4-octet CRC2, `F_Passivation` = 1, iParameters
+  (`F_Block_ID` other than 0, `F_iPar_CRC`), the secondary watchdog (`Use_TO2`).
+- **An output F-module**: the simulator has inputs only; fail-safe output values are tracked
+  but never applied to anything.
+- **F diagnosis messages**: the channel error type of `diag` is a closed set, so the
+  simulator cannot raise the F-specific channel errors (CRC, watchdog, address).
+- **The controller's provider status is not visible to applications**: the IOPS of the F
+  slot is not exposed, so `DevicePort` relies on the data status and data hold of the whole
+  output frame.
+- **A general record handler and opaque submodules for ordinary applications**: the F slot
+  uses a store of records written to unknown indices and a slot declaration of its own.
+- **`F_WD_Time_2` and R/H switchover**: not handled.
+- **Driving the simulator from test scenarios**: faults come only from the command line of
+  `fsim_bringup`, with times from the run start.
+
+Found in review:
+
+- **The allowed-value strings of the F GSDML fragment** (`fsim::desc::f_input_submodule_xml`)
+  duplicate the CRC0 parameter table (`our_params`) without a test that checks one against the
+  other.
+- **The written-record store also keeps records written to indices nothing interprets**: a
+  controller Read of those indices does not return them. The store also gets no final sync
+  when the device thread ends.
+- **CRC2 wire octet order and the three CRC2 reference values** are self-consistent only until
+  the bench confirms them.

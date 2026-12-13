@@ -47,6 +47,13 @@ follows SemVer's 0.y.z rules (breaking changes bump the minor version).
   `SubmoduleDiff`, `SubmoduleState` in `pnio::api`). `rt::IOXS_BAD_BY_DEVICE`.
   `ModuleState` and `SubmoduleState` are `#[non_exhaustive]`: a `match` on them needs a
   wildcard arm.
+- **Experimental**, behind the off-by-default feature `fsim`: a simulated F-device
+  (SIMULATOR - NOT A SAFETY DEVICE), a bench test tool only. One F input module with 8
+  channels (`DeviceConfigBuilder::f_input_simulator`, its GSDML description), the F-parameter
+  check, the F-device state machine for the subset `F_CRC_Seed` = 0 with a 3-octet CRC2, a
+  fault schedule (corrupted CRC2, silence, device fault), `pnio::fsim::runtime::FSim` on an
+  `IoDevice`, and the `fsim_bringup` example. Outside the compatibility promise. A build
+  without the feature is unchanged.
 - `typed_bringup`: `--without-slot <n>` (repeatable) leaves a slot out of the sample device,
   so that the controller's module there is reported as "no module". The application cycle
   skips the slots left out and those `module_diff()` names, logs the differences when the AR

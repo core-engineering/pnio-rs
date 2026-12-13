@@ -6,6 +6,8 @@
 pub mod crc;
 pub mod desc;
 pub mod driver;
+pub mod fault;
 pub mod params;
+pub mod runtime;
 #[cfg(test)]
 pub(crate) mod testhost;

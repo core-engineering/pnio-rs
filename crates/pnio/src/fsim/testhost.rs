@@ -37,6 +37,19 @@ impl TestHost {
         self.mnr = 0;
     }
 
+    /// Host restart after a detected fault (Table 11, T14): `Toggle_h`
+    /// flipped and `RESETxH`, without accepting the pending acknowledgment.
+    pub(crate) fn restart_after_fault(&mut self) {
+        self.toggle_h = !self.toggle_h;
+        self.reset();
+    }
+
+    /// `Toggle_h` of the next PDU: an acknowledgment answers it when its
+    /// `Toggle_d` has the same value.
+    pub(crate) fn toggle_h(&self) -> bool {
+        self.toggle_h
+    }
+
     /// Test-only: the next PDU is signed with `mnr`.
     pub(crate) fn preset_mnr(&mut self, mnr: u32) {
         self.mnr = mnr;
