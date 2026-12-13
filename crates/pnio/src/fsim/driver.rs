@@ -137,8 +137,11 @@ pub struct Driver {
     ce_crc_count: u8,
     wd_timeout: bool,
     wd_timeout_count: u8,
-    /// FVo and `FV_activated` = 1 as decided by the last transition.
-    use_fv: bool,
+    /// `FV_activated` as decided by the last transition.
+    fv_activated: bool,
+    /// FVo (fail-safe output values) as decided by the last transition:
+    /// `FV_activated`, or `activate_FV` from the host in T26/T27.
+    use_fvo: bool,
     /// Start of the device timer.
     timer_start: Duration,
     /// Device PDU last prepared (`in_len + TRAILER_LEN` octets).
@@ -195,7 +198,8 @@ impl Driver {
             ce_crc_count: 0,
             wd_timeout: true,
             wd_timeout_count: 0,
-            use_fv: true,
+            fv_activated: true,
+            use_fvo: true,
             timer_start: Duration::ZERO,
             ack: vec![0; in_len + TRAILER_LEN],
             counters: Counters::default(),
@@ -212,6 +216,19 @@ impl Driver {
     /// # Panics
     ///
     /// When `inputs` or `pdu` do not have the lengths given to [`Driver::new`].
+    ///
+    /// # Acknowledgment updates
+    ///
+    /// The device PDU is rebuilt only by a transition. In the Running state
+    /// every received message rebuilds it (T26, T27, T34). In the Fault
+    /// state only a changed `Toggle_h` (T29) or a watchdog expiry (T32)
+    /// rebuilds it, so a change of `device_fault` or of `inputs` reaches the
+    /// PDU at the next transition. `process_outputs` reacts to
+    /// `device_fault` at once.
+    ///
+    /// Status bit `Device_Fault` follows `device_fault` acknowledgment by
+    /// acknowledgment: holding `device_fault` for at least two changes of the
+    /// monitoring number (7.1.3, status bit 1) is the caller's duty.
     pub fn step(
         &mut self,
         host: Option<&[u8]>,
@@ -241,6 +258,8 @@ impl Driver {
             self.prepare_ack(crc_fp, inputs, device_fault);
         }
 
+        // After a watchdog expiry, a changed toggle in the same step is
+        // processed at once: the T28 send merges with the next transition.
         if let Some(host) = host.filter(|h| self.is_message(h)) {
             let ctrl = host[self.out_len];
             let msg = Message {
@@ -263,7 +282,7 @@ impl Driver {
         StepInfo {
             state: self.state,
             status: self.ack[self.in_len],
-            process_outputs: self.state == State::Running && !self.use_fv && !device_fault,
+            process_outputs: self.state == State::Running && !self.use_fvo && !device_fault,
         }
     }
 
@@ -379,7 +398,8 @@ impl Driver {
     /// T23 (22 -> 23).
     fn t23(&mut self, msg: &Message, now: Duration) {
         self.state = State::Running;
-        self.use_fv = true;
+        self.fv_activated = true;
+        self.use_fvo = true;
         self.ce_crc = false;
         self.wd_timeout = false;
         self.toggle_d = msg.toggle_h;
@@ -395,20 +415,27 @@ impl Driver {
         if self.ok_nr_cycles < 4 {
             self.ok_nr_cycles += 1;
         }
-        self.use_fv = self.ok_nr_cycles < 4 || msg.activate_fv;
+        // FVo, FV_activated = 1 while ok_nr_cycles < 4; activate_FV forces
+        // FVo only (Table 13).
+        self.fv_activated = self.ok_nr_cycles < 4;
+        self.use_fvo = self.fv_activated || msg.activate_fv;
     }
 
     /// T27 (25 -> 23): good CRC2, toggle unchanged; no timer restart.
     fn t27(&mut self, msg: &Message) {
         self.state = State::Running;
         self.toggle_d = msg.toggle_h;
-        self.use_fv = self.ok_nr_cycles < 4 || msg.activate_fv;
+        // FVo, FV_activated = 1 while ok_nr_cycles < 4; activate_FV forces
+        // FVo only (Table 13).
+        self.fv_activated = self.ok_nr_cycles < 4;
+        self.use_fvo = self.fv_activated || msg.activate_fv;
     }
 
     /// T30 (28 -> 23).
     fn t30(&mut self, msg: &Message, now: Duration) {
         self.state = State::Running;
-        self.use_fv = true;
+        self.fv_activated = true;
+        self.use_fvo = true;
         self.toggle_d = msg.toggle_h;
         self.timer_start = now;
         self.ok_nr_cycles = self.ok_nr_cycles.saturating_add(1);
@@ -417,7 +444,8 @@ impl Driver {
     /// T31 (28 -> 26).
     fn t31(&mut self, msg: &Message, crc_fault: bool, now: Duration) {
         self.state = State::Fault;
-        self.use_fv = true;
+        self.fv_activated = true;
+        self.use_fvo = true;
         self.toggle_d = msg.toggle_h;
         self.timer_start = now;
         if crc_fault {
@@ -446,7 +474,8 @@ impl Driver {
     /// already the last `Toggle_h` received.
     fn watchdog_expired(&mut self, now: Duration) {
         self.state = State::Fault;
-        self.use_fv = true;
+        self.fv_activated = true;
+        self.use_fvo = true;
         self.wd_timeout = true;
         self.wd_timeout_count = 1;
         self.ok_nr_cycles = 0;
@@ -463,7 +492,8 @@ impl Driver {
     /// T34 (25 -> 26).
     fn t34(&mut self, msg: &Message, now: Duration) {
         self.state = State::Fault;
-        self.use_fv = true;
+        self.fv_activated = true;
+        self.use_fvo = true;
         self.ce_crc = true;
         self.ce_crc_count = 1;
         self.ok_nr_cycles = 0;
@@ -485,7 +515,7 @@ impl Driver {
         if self.wd_timeout {
             st |= status::WD_TIMEOUT;
         }
-        if self.use_fv || device_fault {
+        if self.fv_activated || device_fault {
             st |= status::FV_ACTIVATED;
         }
         if self.toggle_d {
@@ -721,19 +751,92 @@ mod tests {
     }
 
     #[test]
+    fn initial_start_without_reset() {
+        // Host without RESETxH: Toggle_h = 1, R_cons_nr = 0, both sides at
+        // the INITIALxD / INITIALxH value 0xFFFFF0 (T22).
+        let (mut host, mut drv) = setup();
+        for i in 1..=5u64 {
+            let (info, _) = exchange_full(&mut host, &mut drv, ms(10 * i), &[IN], 0, false);
+            if i == 1 {
+                assert_eq!(drv.mnr, 0xFF_FFF0);
+                assert_ne!(info.status & status::TOGGLE_D, 0);
+            }
+            assert_eq!(info.status & status::CONS_NR_R, 0, "ack {i}");
+            assert_eq!(info.status & status::FV_ACTIVATED != 0, i <= 3, "ack {i}");
+            assert_eq!(info.state, State::Running);
+        }
+        assert_eq!(drv.mnr, 0xFF_FFF4);
+    }
+
+    #[test]
+    fn watchdog_in_fault_then_recovery() {
+        let (mut host, mut drv) = setup();
+        let t = start(&mut host, &mut drv);
+        let mut pdu = [0u8; 5];
+        // T35, then T32 one F_WD_Time later, both without any message.
+        let info = drv.step(None, t + ms(150), &[IN], false, &mut pdu);
+        assert_eq!(info.state, State::Fault);
+        assert_ne!(info.status & status::WD_TIMEOUT, 0);
+        let info = drv.step(None, t + ms(300), &[IN], false, &mut pdu);
+        assert_eq!(info.state, State::Fault);
+        assert_ne!(info.status & status::WD_TIMEOUT, 0);
+        assert_eq!(drv.counters().wd_timeouts, 2);
+        // Host reset: T29 / T31 (WD_timeout held once), T31, T30, T26.
+        host.reset();
+        let mut sts = Vec::new();
+        for i in 1..=4u64 {
+            sts.push(exchange(&mut host, &mut drv, t + ms(300 + 10 * i), &[IN]));
+        }
+        let fault_bits = status::WD_TIMEOUT | status::CE_CRC;
+        assert_ne!(sts[0] & status::WD_TIMEOUT, 0);
+        assert_ne!(sts[0] & status::CONS_NR_R, 0);
+        assert_eq!(sts[1] & fault_bits, 0);
+        assert_ne!(sts[2] & status::FV_ACTIVATED, 0);
+        assert_eq!(sts[3] & (fault_bits | status::FV_ACTIVATED), 0);
+        assert_eq!(drv.counters().wd_timeouts, 2);
+        assert_eq!(drv.counters().crc_errors, 0);
+        let info = drv.step(None, t + ms(345), &[IN], false, &mut pdu);
+        assert_eq!(info.state, State::Running);
+        assert!(info.process_outputs);
+    }
+
+    #[test]
+    fn bad_crc_on_the_first_message_is_t33() {
+        let (mut host, mut drv) = setup();
+        host.reset();
+        let mut h = host.pdu(0);
+        h[3] ^= 0x80;
+        let mut pdu = [0u8; 5];
+        let info = drv.step(Some(&h), ms(0), &[IN], false, &mut pdu);
+        assert_eq!(info.state, State::Fault);
+        assert_ne!(info.status & status::CE_CRC, 0);
+        assert_ne!(info.status & status::FV_ACTIVATED, 0);
+        assert_eq!(info.status & status::WD_TIMEOUT, 0);
+        assert!(!info.process_outputs);
+        assert_eq!(drv.counters().crc_errors, 1);
+        assert_eq!(drv.counters().wd_timeouts, 0);
+        // The acknowledgment is signed with the reset monitoring number.
+        assert_eq!(
+            host.accept(&pdu, 1).map(|st| st & status::CE_CRC),
+            Ok(status::CE_CRC)
+        );
+    }
+
+    #[test]
     fn activate_fv_forces_fail_safe_values() {
         let (mut host, mut drv) = setup();
         let t = start(&mut host, &mut drv);
-        let (info, _) = exchange_full(
-            &mut host,
-            &mut drv,
-            t + ms(10),
-            &[IN],
-            control::ACTIVATE_FV,
-            false,
-        );
-        assert!(!info.process_outputs);
-        assert_ne!(info.status & status::FV_ACTIVATED, 0);
+        // Out of start-up: activate_FV forces FVo but not FV_activated
+        // (Table 13 T26, then T27 on the repeated PDU).
+        let h = host.pdu(control::ACTIVATE_FV);
+        let mut pdu = [0u8; 5];
+        for dt in [10, 11] {
+            let info = drv.step(Some(&h), t + ms(dt), &[IN], false, &mut pdu);
+            assert_eq!(info.state, State::Running);
+            assert!(!info.process_outputs);
+            assert_eq!(info.status & status::FV_ACTIVATED, 0);
+        }
+        assert!(host.accept(&pdu, 1).is_ok());
         let (info, _) = exchange_full(&mut host, &mut drv, t + ms(20), &[IN], 0, false);
         assert!(info.process_outputs);
         assert_eq!(info.status & status::FV_ACTIVATED, 0);
